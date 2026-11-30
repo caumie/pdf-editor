@@ -23,7 +23,7 @@ function fixture(features) {
     commitDocumentRevision(pages, selection) { context.documentHistory.pages = pages; context.latestSelection = selection; },
     console: { warn: error => warnings.push(error) },
   });
-  for (const name of ["previewPageIds", "importDocumentFiles"]) installEditorHandler(context, name);
+  for (const name of ["previewPageIds", "releaseSourcePdf", "importDocumentFiles"]) installEditorHandler(context, name);
   return { context, messages, reads, warnings };
 }
 
@@ -104,4 +104,21 @@ test("トーストは新しい通知に差し替え、閉じると読み上げ�
   c.showStatus("");
   assert(toast.hidden);
   assert.equal(ui["toast-live"].textContent, "");
+});
+
+
+test("登録前に失敗した文書の描画タスクを解放し、後続の正常な文書を登録する", async () => {
+  const { context: c, messages } = fixture({});
+  const released = [];
+  c.openPdfForImport = async file => ({
+    file, reader: { numPages: 1 }, loadingTask: { destroy: async () => released.push(file.name) },
+  });
+  c.documentPropertiesUi.initializeSource = source => {
+    if (source.file.name === "failed.pdf") throw Error("prepare failed");
+  };
+  await c.importDocumentFiles([{ name: "failed.pdf" }, { name: "next.pdf" }]);
+  assert.deepEqual(released, ["failed.pdf"]);
+  assert.deepEqual([...c.workspace.sourcePdfs.values()].map(source => source.file.name), ["next.pdf"]);
+  assert.equal(c.documentHistory.pages.length, 1);
+  assert.match(messages[0].message, /failed\.pdf/);
 });

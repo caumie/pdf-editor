@@ -65,8 +65,7 @@ export function createPageList({
     ui["page-list-empty-description"].textContent = hasHistory
       ? "ページを戻すか、新しいファイルを追加できます。"
       : "PDF・JPEG・PNGをまとめてドロップできます。";
-    const documents = new Set(documentHistory.pages.map(page => page.sourcePdfId)).size;
-    ui["page-list-count"].textContent = documentHistory.pages.length + "ページ" + (documents ? " / " + documents + "文書" : "");
+    ui["page-list-count"].textContent = documentHistory.pages.length + "ページ";
   }
 
   function createPageCard(page) {

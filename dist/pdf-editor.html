@@ -5511,8 +5511,8 @@ function createEditorFiles({
       for (const [index, file] of files.entries()) {
         reportFile(file, index, files.length);
         const format = sourceImageFormat(file);
+        let source;
         try {
-          let source;
           if (format) {
             const { pdfFile, image } = await pdfExporter.convertImage(file, format);
             source = { ...await openSourcePdf(pdfjs, pdfFile), file, pdfFile, image };
@@ -5539,16 +5539,19 @@ function createEditorFiles({
               errors.push(file.name + " — 書き込み情報を読み込めなかったため、注釈を編集できません。PDFの表示は続行します。");
             }
           }
-          workspace.sourcePdfs.set(sourcePdfId, source);
-          documentPropertiesUi.initializeSource(source);
+          const sourcePages = [];
           for (let sourceIndex = 0; sourceIndex < source.reader.numPages; sourceIndex++) {
             const annotations = (source.restoredAnnotations?.get(sourceIndex) ?? [])
               .map(({ annotation }) => ({ ...annotation, id: annotationEditor.nextId++,
                 ...(annotation.appearancePageIndex !== undefined
                   ? { appearanceKey: sourcePdfId + ":" + (annotation.externalRefId ?? annotation.sourceAnnotationRef) } : {}) }));
-            added.push({ id: sourcePdfId + ":" + sourceIndex, sourcePdfId, sourceIndex, addedRotation: 0, annotations });
+            sourcePages.push({ id: sourcePdfId + ":" + sourceIndex, sourcePdfId, sourceIndex, addedRotation: 0, annotations });
           }
+          documentPropertiesUi.initializeSource(source);
+          workspace.sourcePdfs.set(sourcePdfId, source);
+          for (const page of sourcePages) added.push(page);
         } catch (error) {
+          if (source) releaseSourcePdf(source);
           const reason = format ? format + "画像として開けませんでした。"
             : error.name === "PasswordException" ? "パスワードで保護されています。" : "PDFとして開けませんでした。";
           errors.push(file.name + " — " + reason);
@@ -5579,9 +5582,13 @@ function createEditorFiles({
     for (const [id, source] of workspace.sourcePdfs) {
       if (referenced.has(id)) continue;
       workspace.sourcePdfs.delete(id);
-      source.externalRenderer?.destroy().catch(console.warn);
-      source.loadingTask.destroy().catch(console.warn);
+      releaseSourcePdf(source);
     }
+  }
+
+  function releaseSourcePdf(source) {
+    source.externalRenderer?.destroy().catch(console.warn);
+    source.loadingTask.destroy().catch(console.warn);
   }
 
   function loadSourcePage(page) {
@@ -6003,8 +6010,7 @@ function createPageList({
     ui["page-list-empty-description"].textContent = hasHistory
       ? "ページを戻すか、新しいファイルを追加できます。"
       : "PDF・JPEG・PNGをまとめてドロップできます。";
-    const documents = new Set(documentHistory.pages.map(page => page.sourcePdfId)).size;
-    ui["page-list-count"].textContent = documentHistory.pages.length + "ページ" + (documents ? " / " + documents + "文書" : "");
+    ui["page-list-count"].textContent = documentHistory.pages.length + "ページ";
   }
 
   function createPageCard(page) {

@@ -255,6 +255,7 @@ test("スクロールで描画済みサムネイルを再利用し、古い画�
   assert.deepEqual(revoked, [original.url]);
   c.documentHistory.pages[1] = { ...b.page, addedRotation: 90, annotations: [{ id: "new" }] };
   c.renderPageGrid();
+  assert.equal(ui["page-list-count"].textContent, "3ページ");
   assert.deepEqual(revoked, [original.url, outdated.url]);
   show(b); show(third);
   assert.deepEqual(renders, ["a", "b", "c", "b"]);
