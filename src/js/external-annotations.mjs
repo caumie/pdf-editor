@@ -53,12 +53,47 @@ export function createExternalAnnotationCodec(pdfLib) {
     }
   }
 
+  function readInkPreview(dict, rect) {
+    try {
+      if (dict.lookupMaybe(name("Subtype"), PDFName)?.decodeText() !== "Ink") return null;
+      const ink = dict.lookupMaybe(name("InkList"), PDFArray);
+      if (!ink?.size()) return null;
+      const strokes = [];
+      for (let i = 0; i < ink.size(); i++) {
+        const points = ink.lookupMaybe(i, PDFArray);
+        if (!points?.size() || points.size() % 2) return null;
+        const stroke = [];
+        for (let j = 0; j < points.size(); j += 2) {
+          const x = points.lookupMaybe(j, PDFNumber)?.asNumber();
+          const y = points.lookupMaybe(j + 1, PDFNumber)?.asNumber();
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+          stroke.push([x - rect[0], y - rect[1]]);
+        }
+        strokes.push(stroke);
+      }
+      const border = dict.lookupMaybe(name("BS"), PDFDict);
+      const width = border?.lookupMaybe(name("W"), PDFNumber)?.asNumber() ?? values(dict, "Border")?.[2] ?? 1;
+      const opacity = dict.lookupMaybe(name("CA"), PDFNumber)?.asNumber() ?? 1;
+      const components = values(dict, "C") ?? [0, 0, 0];
+      let rgb;
+      if (components.length === 1) rgb = Array(3).fill(components[0]);
+      else if (components.length === 3) rgb = components;
+      else if (components.length === 4) rgb = components.slice(0, 3).map(channel => (1 - channel) * (1 - components[3]));
+      if (!rgb || !rgb.every(value => value >= 0 && value <= 1) || !(width > 0 && Number.isFinite(width))
+        || !(opacity >= 0 && opacity <= 1)) return null;
+      return { strokes, color: "rgb(" + rgb.map(value => Math.round(value * 255)).join(",") + ")", width, opacity };
+    } catch {
+      return null;
+    }
+  }
+
   async function appearancePdf(file, restored, password = "") {
     const entries = [...restored.values()].flat().filter(({ annotation }) => annotation.kind === "external" || annotation.originalAppearance);
     if (!entries.length) return null;
     const source = await PDFDocument.load(await file.arrayBuffer(), { password, updateMetadata: false });
     const output = await PDFDocument.create();
     const copier = PDFObjectCopier.for(source.context, output.context);
+    const inkPreviews = new Map();
     for (const entry of entries) {
       const dict = source.context.lookup(entry.ref, PDFDict);
       const stream = appearance(dict);
@@ -84,9 +119,12 @@ export function createExternalAnnotationCodec(pdfLib) {
       page.node.set(name("Resources"), output.context.obj({ XObject: { OriginalAppearance: copiedStream } }));
       const contents = "q " + [sx, 0, 0, sy, -left * sx, -bottom * sy].join(" ") + " cm /OriginalAppearance Do Q";
       page.node.set(name("Contents"), output.context.register(output.context.flateStream(contents)));
-      entry.annotation.appearancePageIndex = output.getPageCount() - 1;
+      const index = output.getPageCount() - 1;
+      entry.annotation.appearancePageIndex = index;
+      const ink = readInkPreview(dict, rect);
+      if (ink) inkPreviews.set(index, ink);
     }
-    return output.getPageCount() ? output.save() : null;
+    return output.getPageCount() ? { bytes: await output.save(), inkPreviews } : null;
   }
 
   function transformCoordinates(dict, key, sx, sy, tx, ty) {
@@ -145,7 +183,40 @@ export function createExternalAnnotationCodec(pdfLib) {
   return { read, appearancePdf, applyChanges };
 }
 
-export async function openExternalAnnotationRenderer(pdfjs, bytes, sourceId) {
+function restoreInkPreview(ctx, viewport, ink) {
+  const { width, height } = ctx.canvas;
+  const corners = [[0, 0], [width - 1, 0], [0, height - 1], [width - 1, height - 1]];
+  const blackBackground = corners.every(([x, y]) => {
+    const [r, g, b, a] = ctx.getImageData(x, y, 1, 1).data;
+    return a >= 250 && r <= 8 && g <= 8 && b <= 8;
+  });
+  if (!blackBackground) return;
+
+  // 黒い矩形が出た手書き注釈は、プレビューでだけ元の筆跡から描き直す。
+  ctx.save();
+  ctx.resetTransform();
+  ctx.clearRect(0, 0, width, height);
+  ctx.transform(...viewport.transform);
+  ctx.strokeStyle = ctx.fillStyle = ink.color;
+  ctx.lineWidth = ink.width;
+  ctx.lineJoin = ctx.lineCap = "round";
+  ctx.globalAlpha = ink.opacity;
+  for (const stroke of ink.strokes) {
+    const [x, y] = stroke[0];
+    ctx.beginPath();
+    if (stroke.every(([px, py]) => px === x && py === y)) {
+      ctx.arc(x, y, ink.width / 2, 0, 2 * Math.PI);
+      ctx.fill();
+    } else {
+      ctx.moveTo(x, y);
+      for (const [px, py] of stroke.slice(1)) ctx.lineTo(px, py);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+export async function openExternalAnnotationRenderer(pdfjs, bytes, sourceId, inkPreviews) {
   if (!bytes) return null;
   const task = pdfjs.getDocument({
     data: bytes, BinaryDataFactory: PdfResources, useWorkerFetch: false, disableWorkerRendering: true,
@@ -185,7 +256,12 @@ export async function openExternalAnnotationRenderer(pdfjs, bytes, sourceId) {
           canvas.width = Math.max(1, Math.ceil(viewport.width));
           canvas.height = Math.max(1, Math.ceil(viewport.height));
           try {
-            await page.render({ canvas, viewport, background: "rgba(0,0,0,0)" }).promise;
+            // PDF.jsは canvas があると不透明なコンテキストを取得する。
+            // canvas を null にして、透過用のコンテキストを直接使わせる。
+            const canvasContext = canvas.getContext("2d", { alpha: true });
+            await page.render({ canvas: null, canvasContext, viewport, background: "rgba(0,0,0,0)" }).promise;
+            const ink = inkPreviews?.get(annotation.appearancePageIndex);
+            if (ink) restoreInkPreview(canvasContext, viewport, ink);
             setExternalAnnotationRaster(key, { canvas, scale });
           } catch (error) {
             canvas.width = canvas.height = 0;

@@ -121,8 +121,8 @@ export function createEditorFiles({
           const sourcePdfId = workspace.nextSourcePdfId++;
           if (!source.image) {
             try {
-              const imported = await pdfExporter.readSourceForEditing(file, source.reader, async bytes => {
-                source.externalRenderer = await openExternalAnnotationRenderer(pdfjs, bytes, sourcePdfId);
+              const imported = await pdfExporter.readSourceForEditing(file, source.reader, async (bytes, inkPreviews) => {
+                source.externalRenderer = await openExternalAnnotationRenderer(pdfjs, bytes, sourcePdfId, inkPreviews);
               }, source.password);
               source.restoredAnnotations = imported.annotations;
               source.formFieldPages = imported.formFieldPages;

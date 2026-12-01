@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { createCanvas, DOMMatrix, ImageData, Path2D } from "@napi-rs/canvas";
 import { createPdfExporter } from "../../src/js/pdf-export.mjs";
-import { createExternalAnnotationCodec } from "../../src/js/external-annotations.mjs";
+import { createExternalAnnotationCodec, openExternalAnnotationRenderer } from "../../src/js/external-annotations.mjs";
 import { createPdfAnnotationCodec, makeAnnotationName } from "../../src/js/pdf-annotations.mjs";
-import { annotationBounds, annotationHandles, lineArrowPoints, translateAnnotation, resizeExternalAnnotation } from "../../src/js/annotations.mjs";
+import { drawAnnotationsOnCanvas, annotationBounds, annotationHandles, lineArrowPoints, translateAnnotation, resizeExternalAnnotation } from "../../src/js/annotations.mjs";
 
 const require = createRequire(import.meta.url);
 const lib = require("../../src/vendor/cantoo-pdf-lib/pdf-lib.min.js");
@@ -196,5 +197,93 @@ test("文書の注釈変更権限がなくても、標準・外部注釈を初�
   for (const permissions of [new Set([4, 16]), new Set(), [4, 16], null]) {
     const restored = (await exporter.readSourceForEditing(new Blob([await doc.save()]), { ...reader(), getPermissions: async () => permissions })).annotations;
     assert.equal(restored.get(0).length, 1);
+  }
+});
+
+
+test("Acrobat形式の手書き注釈の外観を透過で合成し、線の外の紙面を覆わない", async () => {
+  Object.assign(globalThis, { DOMMatrix, ImageData, Path2D });
+  const pdfjs = await import("../../src/vendor/pdfjs/build/pdf.min.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL("../../src/vendor/pdfjs/build/pdf.worker.min.mjs", import.meta.url).href;
+  const previousDocument = globalThis.document;
+  globalThis.document = {
+    createElement() {
+      const canvas = createCanvas(1, 1);
+      const getContext = canvas.getContext.bind(canvas);
+      // Node Canvasでブラウザーの不透明な初期背景を再現する。
+      canvas.getContext = (type, options) => {
+        const ctx = getContext(type, options);
+        if (options?.alpha === false) {
+          ctx.save();
+          ctx.fillStyle = "black";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.restore();
+        }
+        return ctx;
+      };
+      return canvas;
+    },
+  };
+  try {
+    for (const { multipleStrokes, legacy } of [
+      { multipleStrokes: false, legacy: false }, { multipleStrokes: true, legacy: false },
+      { multipleStrokes: false, legacy: true }, { multipleStrokes: true, legacy: true },
+    ]) {
+      const source = await PDFDocument.create();
+      const page = source.addPage([100, 100]);
+      const strokes = [[24, 44, 76, 44]];
+      if (multipleStrokes) strokes.push([24, 56, 76, 56]);
+      // 旧PDFの注釈画像が黒い矩形になったときのプレビュー経路を模擬する。
+      const background = legacy ? "q 0 g 0 0 60 60 re f Q " : "";
+      const paint = background + "0 1 0 RG 4 w 4 24 m 56 24 l S" + (multipleStrokes ? " 4 36 m 56 36 l S" : "");
+      const appearance = source.context.register(source.context.flateStream(paint, {
+        Type: "XObject", Subtype: "Form", BBox: [0, 0, 60, 60], Resources: {},
+      }));
+      const inkRef = source.context.register(source.context.obj({
+        Type: "Annot", Subtype: "Ink", Rect: [20, 20, 80, 80], F: 4,
+        NM: PDFString.of("Acrobat-ink"), InkList: strokes, C: [0, 0, 1], BS: { W: 4 },
+        AP: { N: appearance },
+      }));
+      page.node.addAnnot(inkRef);
+      const inputBytes = await source.save({ useObjectStreams: !legacy });
+      if (legacy) inputBytes.set(new TextEncoder().encode("%PDF-1.3"));
+      const file = new Blob([inputBytes]);
+      let renderer;
+      try {
+        const exporter = createPdfExporter(lib);
+        const readResult = await exporter.readSourceForEditing(file, reader(), async (bytes, inkPreviews) => {
+          renderer = await openExternalAnnotationRenderer(pdfjs, bytes, "acrobat-ink-test", inkPreviews);
+        });
+        const [{ annotation }] = readResult.annotations.get(0);
+        assert.equal(annotation.kind, multipleStrokes ? "external" : "pen");
+        annotation.appearanceKey = "acrobat-ink-test:1";
+        await renderer.prepare([annotation]);
+
+        const surface = createCanvas(100, 100);
+        const ctx = surface.getContext("2d");
+        ctx.fillStyle = "#ffcc66";
+        ctx.fillRect(0, 0, 100, 100);
+        drawAnnotationsOnCanvas(surface, { width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] }, [annotation]);
+        assert.deepEqual([...ctx.getImageData(30, 30, 1, 1).data], [255, 204, 102, 255]);
+        assert.deepEqual([...ctx.getImageData(50, 56, 1, 1).data], legacy ? [0, 0, 255, 255] : [0, 255, 0, 255]);
+        if (multipleStrokes) assert.deepEqual([...ctx.getImageData(50, 44, 1, 1).data],
+          legacy ? [0, 0, 255, 255] : [0, 255, 0, 255]);
+
+        const inputs = await exporter.loadExportSourcePdfs(new Map([[1, {
+          file, reader: reader(), restoredAnnotations: readResult.annotations,
+        }]]));
+        const output = await PDFDocument.load(await exporter.assembleOutputPdf([
+          { id: "ink", sourcePdfId: 1, sourceIndex: 0, addedRotation: 0, annotations: [annotation] },
+        ], inputs));
+        const savedInk = output.getPage(0).node.Annots().lookup(0, PDFDict);
+        const savedAppearance = savedInk.lookup(name("AP"), PDFDict).lookup(name("N"));
+        assert.equal(new TextDecoder().decode(lib.decodePDFRawStream(savedAppearance).decode()), paint);
+      } finally {
+        await renderer?.destroy();
+      }
+    }
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
   }
 });

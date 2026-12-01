@@ -56,8 +56,8 @@ export function createPdfExporter(pdfLib) {
     }
     if (prepareExternal) {
       try {
-        const bytes = await externalCodec.appearancePdf(file, restored, password);
-        if (bytes) await prepareExternal(bytes);
+        const appearances = await externalCodec.appearancePdf(file, restored, password);
+        if (appearances) await prepareExternal(appearances.bytes, appearances.inkPreviews);
       } catch (error) {
         // 表示データを保てない注釈は、元のPDFの描画に残す。
         console.warn("外部注釈の表示データを準備できませんでした。", error);
