@@ -1,7 +1,7 @@
 import { openSourcePdf } from "./pdf-preview.mjs";
 import { loadLibraries } from "./libraries.mjs";
 import { ExportSourceError, createPdfExporter } from "./pdf-export.mjs";
-import { createExportPlan, createExportRunner } from "./export-job.mjs";
+import { createExportPlan, createExportRunner, exportsWholeDocumentAsPdf } from "./export-job.mjs";
 import { imageFormatForType, sourceImageFormat } from "./image-import.mjs";
 import { readSourcePdfProperties, validatePdfOutputSettings } from "./pdf-properties.mjs";
 import { openExternalAnnotationRenderer } from "./external-annotations.mjs";
@@ -208,9 +208,7 @@ export function createEditorFiles({
           await waitForExportPaint();
           await runExport(plan, { download: (blob, filename) => downloadPanel.save(plan, blob, filename) });
         }
-        if (plan.extension === "pdf" && plan.layout === "combined"
-            && plan.pages.length === documentHistory.pages.length
-            && plan.pages.every((page, index) => page === documentHistory.pages[index])) unsavedChanges.markSaved();
+        if (exportsWholeDocumentAsPdf(plan, documentHistory.pages)) unsavedChanges.markSaved();
         const duplicateWarning = plan.extension === "pdf" && plan.layout === "combined"
           ? duplicatePdfFormWarning(plan.pages, plan.sources) : "";
         if (duplicateWarning) showStatus(duplicateWarning);

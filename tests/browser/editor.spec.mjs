@@ -181,6 +181,24 @@ test("対象範囲に応じて件数・自動備考・ファイル名と出力�
   assert.deepEqual(doc.getPages().map(p => p.getWidth()), [200]);
 });
 
+test("部分出力後は離脱警告を維持し、全ページの結合PDF出力後に解除する", async ({ page }) => {
+  const warnsOnLeave = () => page.evaluate(() =>
+    !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  await openApp(page);
+  await input(page).setInputFiles([await documentFile("A.pdf"), await documentFile("B.pdf")]);
+  await expect(cards(page)).toHaveCount(2);
+  await page.locator(".page-pick").nth(1).click();
+  expect(await warnsOnLeave()).toBe(true);
+  await download(page).click();
+  await page.locator("#export-scope").selectOption("selected");
+  await save(page);
+  expect(await warnsOnLeave()).toBe(true);
+  await download(page).click();
+  await page.locator("#export-scope").selectOption("all");
+  await save(page);
+  expect(await warnsOnLeave()).toBe(false);
+});
+
 test("高さの限られた画面でも書き込みツールを開ける", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 220 });
   await openApp(page);

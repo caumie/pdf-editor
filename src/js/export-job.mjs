@@ -47,13 +47,21 @@ function exportResultFilename(plan) {
   return plan.name + (plan.layout === "zip" ? ".zip" : ".pdf");
 }
 
+function samePages(a, b) {
+  return a.length === b.length && a.every((page, index) => page === b[index]);
+}
+
+export function exportsWholeDocumentAsPdf(plan, pages) {
+  return plan.extension === "pdf" && plan.layout === "combined" && samePages(plan.pages, pages);
+}
+
 export function sameExportPlan(previous, next) {
   if (previous.name !== next.name || previous.layout !== next.layout || previous.extension !== next.extension
-      || previous.pages.length !== next.pages.length || previous.sources.size !== next.sources.size) return false;
+      || previous.sources.size !== next.sources.size) return false;
   if (next.extension === "pdf" ? JSON.stringify(previous.pdfSettings) !== JSON.stringify(next.pdfSettings)
     : previous.dpi !== next.dpi) return false;
   if (next.extension === "jpg" && previous.jpegQuality !== next.jpegQuality) return false;
-  return previous.pages.every((page, index) => page === next.pages[index])
+  return samePages(previous.pages, next.pages)
     && [...previous.sources].every(([id, source]) => next.sources.get(id) === source);
 }
 

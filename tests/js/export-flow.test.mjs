@@ -4,12 +4,24 @@ import test from "node:test";
 import { crc32 } from "node:zlib";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { createPdfExporter } from "../../src/js/pdf-export.mjs";
-import { createExportPlan, createExportRunner, sameExportPlan } from "../../src/js/export-job.mjs";
+import { createExportPlan, createExportRunner, exportsWholeDocumentAsPdf, sameExportPlan } from "../../src/js/export-job.mjs";
 import { exportPageImage, ImageExportError } from "../../src/js/image-export.mjs";
 
 const require = createRequire(import.meta.url);
 const pdfLib = require("../../src/vendor/cantoo-pdf-lib/pdf-lib.min.js");
 const fflate = require("../../src/vendor/fflate/index.js");
+
+test("選択範囲でも現在の全ページを一覧順で含む結合PDFだけが保存済みになる", () => {
+  const pages = [{ id: "a", sourcePdfId: 1 }, { id: "b", sourcePdfId: 1 }];
+  const options = { extension: "pdf", layout: "combined", selectionOnly: true, customName: "出力" };
+  const plan = createExportPlan(pages, new Set(["b", "a"]), new Map(), options);
+  assert.equal(exportsWholeDocumentAsPdf(plan, pages), true);
+  assert.equal(exportsWholeDocumentAsPdf({ ...plan, pages: [pages[0]] }, pages), false);
+  assert.equal(exportsWholeDocumentAsPdf(plan, pages.toReversed()), false);
+  assert.equal(exportsWholeDocumentAsPdf(plan, [pages[0], { ...pages[1], addedRotation: 90 }]), false);
+  assert.equal(exportsWholeDocumentAsPdf({ ...plan, layout: "zip" }, pages), false);
+  assert.equal(exportsWholeDocumentAsPdf({ ...plan, extension: "png", layout: "zip" }, pages), false);
+});
 
 test("結合PDF・ページ別ZIPの書き出しは、対象・順序・回転・ファイル名を保つ", async () => {
   const original = await pdfLib.PDFDocument.create();
