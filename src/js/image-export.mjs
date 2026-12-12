@@ -7,19 +7,28 @@ const maxImagePixels = 80_000_000;
 
 export class ImageExportError extends Error {}
 
+// プレビューの倍率とは独立に、回転とUserUnitを反映した実寸で判定する。
+export function imageExportViewport(sourcePage, page, dpi) {
+  const rotation = normalizeRotation(sourcePage.rotate + page.addedRotation);
+  const at = value => sourcePage.getViewport({ scale: value / 72, rotation });
+  function fits(viewport) {
+    const w = Math.ceil(viewport.width), h = Math.ceil(viewport.height);
+    return w > 0 && h > 0 && w <= maxImageSide && h <= maxImageSide && w * h <= maxImagePixels;
+  }
+  const viewport = at(dpi);
+  if (fits(viewport)) return viewport;
+  const lower = [300, 150].find(value => value < dpi && fits(at(value)));
+  const advice = lower ? "このページは" + lower + " DPIで出力できます。"
+    : "このページを対象から外すか、PDFで保存してください。";
+  throw new ImageExportError(dpi + " DPIでは " + Math.ceil(viewport.width) + " × "
+    + Math.ceil(viewport.height) + " px になり、書き出し上限を超えます。" + advice);
+}
+
 export async function exportPageImage(sourcePage, page, { extension, dpi, jpegQuality = 92 }) {
   const jpeg = extension === "jpg";
   const mimeType = jpeg ? "image/jpeg" : "image/png";
   const formatLabel = jpeg ? "JPEG" : "PNG";
-  // PDFの1ポイントは1/72インチ。表示倍率や端末の画素密度から独立させる。
-  const rotation = normalizeRotation(sourcePage.rotate + page.addedRotation);
-  const viewport = sourcePage.getViewport({ scale: dpi / 72, rotation });
-  const width = Math.ceil(viewport.width);
-  const height = Math.ceil(viewport.height);
-  if (!(width > 0 && height > 0 && width <= maxImageSide && height <= maxImageSide && width * height <= maxImagePixels)) {
-    throw new ImageExportError(dpi + " DPIでは " + width + " × " + height + " px になり、書き出し上限を超えます。DPIを下げてください。");
-  }
-
+  const viewport = imageExportViewport(sourcePage, page, dpi);
   let raster;
   try {
     raster = renderPageCanvas(sourcePage, viewport, 1, "#ffffff");

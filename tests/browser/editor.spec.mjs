@@ -373,3 +373,19 @@ test("高倍率の注釈は画面の密度で描画し、パン後も用紙上�
     await page.close();
   }
 });
+
+test("画像出力の上限を超える大判ページを事前に通知して編集画面に戻す", async ({ page }) => {
+  await openApp(page);
+  const doc = await pdfLib.PDFDocument.create();
+  doc.addPage([595, 842]);
+  doc.addPage([3370, 2384]);
+  await input(page).setInputFiles({ name: "large.pdf", mimeType: "application/pdf", buffer: Buffer.from(await doc.save()) });
+  await download(page).click();
+  await page.locator("#export-format").selectOption("png");
+  await page.locator("#image-dpi").selectOption("300");
+  await page.locator("#export-submit").click();
+  await expect(message(page)).toContainText("2ページ目");
+  await expect(message(page)).toContainText("150 DPIで出力できます");
+  await expect(download(page)).toBeEnabled();
+  await expect(cards(page)).toHaveCount(2);
+});
