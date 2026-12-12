@@ -42,11 +42,15 @@ export function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, max
     for (const [index, page] of sourcePages.entries()) {
       if (!page) { entries.push(null); continue; }
       const previous = cached?.[index];
-      if (previous && previous.sourcePage === page) {
-        entries.push(previous);
+      const viewport = page.getViewport({ scale: layout.scale, rotation: rotations[index] });
+      // 上限到達後は用紙の表示倍率だけが変わる。PDF座標には新しいviewportを使う。
+      if (previous?.sourcePage === page && previous.viewport.rotation === viewport.rotation
+          && previous.canvas.width === Math.ceil(viewport.width * ratio)
+          && previous.canvas.height === Math.ceil(viewport.height * ratio)) {
+        const detail = previous.viewport.scale === viewport.scale ? previous.detail : null;
+        entries.push({ ...layout.boxes[index], canvas: previous.canvas, viewport, sourcePage: page, ratio, detail });
         continue;
       }
-      const viewport = page.getViewport({ scale: layout.scale, rotation: rotations[index] });
       entries.push({ ...renderPageCanvas(page, viewport, ratio), ...layout.boxes[index], sourcePage: page, ratio });
     }
   } catch (error) {

@@ -32,7 +32,7 @@ export function installEditorHandler(context, name) {
   context.previewUi ??= state;
   context.previewCache ??= createPreviewCache();
   context.previewPixelRatio ??= () => 1;
-  context.previewDetail ??= { detach() {}, clear() {}, setPages() {}, schedule() {} };
+  context.previewDetail ??= { detach() {}, refine() {}, clear() {}, setPages() {}, schedule() {} };
   context.tools ??= state;
   context.focusPageCard ??= id => context.thumbnailCards?.get(id)?.pick.focus({ preventScroll: true });
   runInContext(editorHandlerSource(name), context);

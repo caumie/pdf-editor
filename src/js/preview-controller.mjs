@@ -120,7 +120,9 @@ export function createPreviewController({
         : previewAnnotationVersions.get(model.annotations);
       return [model.id, model.addedRotation, annotationVersion].join(":");
     });
-    const key = page ? [page.id, ...revisions, previewDisplay.mode, previewDisplay.cover, previewDisplay.direction, width, height, zoom, previewPixelRatio()].join("/") : "empty";
+    const baseKey = page && [page.id, ...revisions, previewDisplay.mode, previewDisplay.cover,
+      previewDisplay.direction, width, height, previewPixelRatio()].join("/");
+    const key = page ? baseKey + "/" + zoom : "empty";
     if (preview.renderKey === key) {
       if (preview.centerOnRender) { centerPreview(); preview.centerOnRender = false; }
       drawPreviewAnnotations(); return;
@@ -149,7 +151,7 @@ export function createPreviewController({
       if (version !== preview.renderVersion) return;
       await Promise.all(models.filter(Boolean).map(model => workspace.sourcePdfs.get(model.sourcePdfId).externalRenderer?.prepare(model.annotations, Math.max(3, zoom * 2))));
       if (version !== preview.renderVersion) return;
-      const cached = previewCache.lookup(page.id, key);
+      const cached = previewCache.lookup(page.id, baseKey);
       const rendered = renderPdfPreviewPages(sourcePages, models.map(model => model?.addedRotation ?? 0),
         width, height, zoom, previewDisplay.direction, cached);
       preview.renderTask = rendered.task;
@@ -179,10 +181,12 @@ export function createPreviewController({
           goToPreview(documentHistory.pages.findIndex(page => page.id === model.id));
         });
       preview.stampTargets = pageLayers;
-      previewCache.activate(page.id, key, rendered.entries, documentHistory.pages);
+      previewCache.activate(page.id, baseKey, rendered.entries, documentHistory.pages);
       previewDetail.setPages(pageLayers);
       ui["preview-sheet"].hidden = false; ui["preview-message"].hidden = true;
       layoutPreviewPage(zoom, anchor, pagePosition);
+      // 倍率確定を待った後は、精細表示のために再び待機しない。
+      if (samePage && cached) previewDetail.refine();
       preview.pendingPagePosition = null;
       preview.centerOnRender = false;
       refreshHighlightTextLayer();

@@ -106,3 +106,22 @@ test("見開きの後半が描画開始時に失敗しても、先に開始し�
   assert.throws(() => renderPdfPreviewPages(pages, [0, 0], 1000, 700), /cannot start/);
   assert.equal(cancelled, 1);
 });
+
+test("上限到達後のズームでは同じ下地と新しい座標を使い、回転時は描き直す", async () => {
+  let renders = 0;
+  const page = fakePage(() => {
+    renders++;
+    return { promise: Promise.resolve(), cancel() {} };
+  });
+  page.getViewport = ({ scale, rotation }) => ({ scale, rotation, width: 300 * scale, height: 400 * scale });
+  const draw = (zoom, rotation, cached) => renderPdfPreviewPages([page], [rotation], 900, 800, zoom, "left", cached);
+  const original = draw(15, 0);
+  await original.task.promise;
+  const enlarged = draw(30, 0, original.entries);
+  await enlarged.task.promise;
+  assert.equal(renders, 1);
+  assert.equal(enlarged.entries[0].canvas, original.entries[0].canvas);
+  assert.equal(enlarged.entries[0].viewport.scale, 2 * original.entries[0].viewport.scale);
+  await draw(30, 180, enlarged.entries).task.promise;
+  assert.equal(renders, 2);
+});

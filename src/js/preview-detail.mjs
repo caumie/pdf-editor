@@ -134,5 +134,5 @@ export function createPreviewDetail(stage, canRefine) {
     timer = setTimeout(refine, settleDelayMs);
   }
 
-  return { clear, detach, setPages, schedule };
+  return { clear, detach, setPages, schedule, refine };
 }

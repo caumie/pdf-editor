@@ -5086,11 +5086,15 @@ function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, maxHeight,
     for (const [index, page] of sourcePages.entries()) {
       if (!page) { entries.push(null); continue; }
       const previous = cached?.[index];
-      if (previous && previous.sourcePage === page) {
-        entries.push(previous);
+      const viewport = page.getViewport({ scale: layout.scale, rotation: rotations[index] });
+      // 上限到達後は用紙の表示倍率だけが変わる。PDF座標には新しいviewportを使う。
+      if (previous?.sourcePage === page && previous.viewport.rotation === viewport.rotation
+          && previous.canvas.width === Math.ceil(viewport.width * ratio)
+          && previous.canvas.height === Math.ceil(viewport.height * ratio)) {
+        const detail = previous.viewport.scale === viewport.scale ? previous.detail : null;
+        entries.push({ ...layout.boxes[index], canvas: previous.canvas, viewport, sourcePage: page, ratio, detail });
         continue;
       }
-      const viewport = page.getViewport({ scale: layout.scale, rotation: rotations[index] });
       entries.push({ ...renderPageCanvas(page, viewport, ratio), ...layout.boxes[index], sourcePage: page, ratio });
     }
   } catch (error) {
@@ -6865,7 +6869,7 @@ function createPreviewDetail(stage, canRefine) {
     timer = setTimeout(refine, settleDelayMs);
   }
 
-  return { clear, detach, setPages, schedule };
+  return { clear, detach, setPages, schedule, refine };
 }
 
 return { createPreviewDetail };
@@ -6995,7 +6999,9 @@ function createPreviewController({
         : previewAnnotationVersions.get(model.annotations);
       return [model.id, model.addedRotation, annotationVersion].join(":");
     });
-    const key = page ? [page.id, ...revisions, previewDisplay.mode, previewDisplay.cover, previewDisplay.direction, width, height, zoom, previewPixelRatio()].join("/") : "empty";
+    const baseKey = page && [page.id, ...revisions, previewDisplay.mode, previewDisplay.cover,
+      previewDisplay.direction, width, height, previewPixelRatio()].join("/");
+    const key = page ? baseKey + "/" + zoom : "empty";
     if (preview.renderKey === key) {
       if (preview.centerOnRender) { centerPreview(); preview.centerOnRender = false; }
       drawPreviewAnnotations(); return;
@@ -7024,7 +7030,7 @@ function createPreviewController({
       if (version !== preview.renderVersion) return;
       await Promise.all(models.filter(Boolean).map(model => workspace.sourcePdfs.get(model.sourcePdfId).externalRenderer?.prepare(model.annotations, Math.max(3, zoom * 2))));
       if (version !== preview.renderVersion) return;
-      const cached = previewCache.lookup(page.id, key);
+      const cached = previewCache.lookup(page.id, baseKey);
       const rendered = renderPdfPreviewPages(sourcePages, models.map(model => model?.addedRotation ?? 0),
         width, height, zoom, previewDisplay.direction, cached);
       preview.renderTask = rendered.task;
@@ -7054,10 +7060,12 @@ function createPreviewController({
           goToPreview(documentHistory.pages.findIndex(page => page.id === model.id));
         });
       preview.stampTargets = pageLayers;
-      previewCache.activate(page.id, key, rendered.entries, documentHistory.pages);
+      previewCache.activate(page.id, baseKey, rendered.entries, documentHistory.pages);
       previewDetail.setPages(pageLayers);
       ui["preview-sheet"].hidden = false; ui["preview-message"].hidden = true;
       layoutPreviewPage(zoom, anchor, pagePosition);
+      // 倍率確定を待った後は、精細表示のために再び待機しない。
+      if (samePage && cached) previewDetail.refine();
       preview.pendingPagePosition = null;
       preview.centerOnRender = false;
       refreshHighlightTextLayer();
