@@ -1,6 +1,6 @@
 import { retainExternalRasters } from "./annotations.mjs";
 import { ExportSourceError } from "./pdf-export.mjs";
-import { exportPageImage, imageExportViewport, ImageExportError } from "./image-export.mjs";
+import { exportPageImage, ImageExportError } from "./image-export.mjs";
 
 function cleanExportStem(value) {
   const stem = value.trim()
@@ -113,28 +113,6 @@ async function createPageArchive(fflate, plan, createFile, report, signal) {
   return new Blob(parts, { type: "application/zip" });
 }
 
-// 最後の大判ページで失敗する前に、対象全体の寸法を調べる。描画用Canvasは作らない。
-async function checkImagePages(plan, report, signal) {
-  const checked = new Map();
-  for (const [index, page] of plan.pages.entries()) {
-    signal?.throwIfAborted();
-    if (index % 32 === 0) {
-      report("画像サイズを確認中 " + (index + 1) + " / " + plan.pages.length);
-      if (index) await new Promise(resolve => setTimeout(resolve, 0));
-    }
-    try {
-      const source = plan.sources.get(page.sourcePdfId);
-      const sourcePage = await source.reader.getPage(page.sourceIndex + 1);
-      imageExportViewport(sourcePage, page, plan.dpi);
-      checked.set(page, sourcePage);
-    } catch (error) {
-      const detail = error instanceof ImageExportError ? error.message : "ページの寸法を取得できませんでした。";
-      throw new ImageExportError("書き出し対象の" + (index + 1) + "ページ目。 " + detail, { cause: error });
-    }
-  }
-  return checked;
-}
-
 export function createExportRunner(pdfExporter, fflate) {
   return async function runExportPlan(plan, output) {
     const { pages, sources, layout, extension, dpi } = plan;
@@ -145,7 +123,6 @@ export function createExportRunner(pdfExporter, fflate) {
     if (layout === "zip" && pages.length >= 0xffff) {
       throw new ExportSourceError("ZIPのファイル数が上限に達します。対象ページを分けてください。");
     }
-    const imagePages = image ? await checkImagePages(plan, report, signal) : null;
     const inputPdfs = image ? null : await pdfExporter.loadExportSourcePdfs(sources);
     signal?.throwIfAborted();
     let lastYield = performance.now();
@@ -164,7 +141,7 @@ export function createExportRunner(pdfExporter, fflate) {
         const release = retainExternalRasters(page.annotations);
         try {
           await source.externalRenderer?.prepare(page.annotations, dpi / 72);
-          const sourcePage = imagePages.get(page);
+          const sourcePage = await source.reader.getPage(page.sourceIndex + 1);
           return await exportPageImage(sourcePage, page, plan);
         } finally {
           release();

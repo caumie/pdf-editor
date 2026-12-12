@@ -146,7 +146,7 @@ test("JPEGは表示倍率から独立したDPIと画素数で出力し、処理�
     assert.equal(bytes[13], 1); assert.equal(data.getUint16(14), dpi); assert.equal(data.getUint16(16), dpi);
     assert.equal(canvases.at(-1).width, 0); assert.equal(canvases.at(-1).height, 0);
   }
-  await assert.rejects(() => exportPageImage({ rotate: 0, getViewport: () => ({ width: 20000, height: 20000 }) }, { addedRotation: 0 }, { extension: "jpg", dpi: 600 }), ImageExportError);
+  await assert.rejects(() => exportPageImage({ rotate: 0, getViewport: () => ({ width: 0, height: NaN }) }, { addedRotation: 0 }, { extension: "jpg", dpi: 600 }), ImageExportError);
 });
 
 test("ページ別PDFは1枚でも100枚でもZIPを1回だけ保存し、全ページを連番で収録する", async () => {
@@ -295,20 +295,21 @@ test("ZIPの累積サイズが上限に達したら不完全な出力を渡さ�
   await assert.rejects(runner(plan, { download: assert.fail }), /4 GiB/);
 });
 
-test("後続ページが大判なら1枚目の画像も描画せず、利用可能なDPIを案内する", async () => {
-  let rendered = 0, prepared = 0;
-  const pages = [0, 1].map(sourceIndex => ({ sourcePdfId: 1, sourceIndex, addedRotation: 90, annotations: [] }));
-  const reader = { getPage: async n => ({
-    rotate: 0,
-    getViewport({ scale, rotation }) {
-      assert.equal(rotation, 90);
-      return { width: (n === 1 ? 595 : 2384) * scale, height: (n === 1 ? 842 : 3370) * scale };
-    },
-    render() { rendered++; },
+test("長辺と総画素数が旧上限を超えても指定寸法で描画し、実際の失敗時にCanvasを解放する", async () => {
+  let drawn;
+  globalThis.document = { createElement: () => ({
+    style: {}, setAttribute() {}, toBlob(callback) { callback(null); },
   }) };
-  const sources = new Map([[1, { reader, externalRenderer: { prepare() { prepared++; } } }]]);
-  const plan = { pages, sources, extension: "png", layout: "zip", dpi: 300 };
-  await assert.rejects(createExportRunner({}, fflate)(plan, { download: assert.fail }), /2ページ目.*150 DPIで出力できます/);
-  assert.equal(rendered, 0);
-  assert.equal(prepared, 0);
+  const source = {
+    rotate: 0,
+    getViewport: () => ({ width: 20000, height: 15000, transform: [1, 0, 0, -1, 0, 15000] }),
+    render({ canvas }) {
+      drawn = canvas;
+      assert.deepEqual([canvas.width, canvas.height], [20000, 15000]);
+      return { promise: Promise.resolve() };
+    },
+  };
+  await assert.rejects(exportPageImage(source, { addedRotation: 0, annotations: [] },
+    { extension: "png", dpi: 600 }), /20000 × 15000 px/);
+  assert.equal(drawn.width, 0);
 });

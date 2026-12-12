@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import { loadImage } from "@napi-rs/canvas";
 import { test, expect } from "@playwright/test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -5,6 +7,7 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fixture, pdfLib } from "../support/pdf-fixtures.mjs";
 
+const fflate = createRequire(import.meta.url)("../../src/vendor/fflate/index.js");
 const app = new URL("../../dist/pdf-editor.html", import.meta.url);
 const staticRoot = fileURLToPath(new URL("../../src/", import.meta.url));
 const mime = {
@@ -374,18 +377,18 @@ test("高倍率の注釈は画面の密度で描画し、パン後も用紙上�
   }
 });
 
-test("画像出力の上限を超える大判ページを事前に通知して編集画面に戻す", async ({ page }) => {
+test("長辺が16,384画素を超えるPNG・JPEGを指定した寸法で保存できる", async ({ page }) => {
   await openApp(page);
   const doc = await pdfLib.PDFDocument.create();
-  doc.addPage([595, 842]);
-  doc.addPage([3370, 2384]);
-  await input(page).setInputFiles({ name: "large.pdf", mimeType: "application/pdf", buffer: Buffer.from(await doc.save()) });
-  await download(page).click();
-  await page.locator("#export-format").selectOption("png");
-  await page.locator("#image-dpi").selectOption("300");
-  await page.locator("#export-submit").click();
-  await expect(message(page)).toContainText("2ページ目");
-  await expect(message(page)).toContainText("150 DPIで出力できます");
-  await expect(download(page)).toBeEnabled();
-  await expect(cards(page)).toHaveCount(2);
+  doc.addPage([9600, 48]);
+  await input(page).setInputFiles({ name: "wide.pdf", mimeType: "application/pdf", buffer: Buffer.from(await doc.save()) });
+  for (const format of ["png", "jpg"]) {
+    await download(page).click();
+    await page.locator("#export-format").selectOption(format);
+    const result = await save(page);
+    const entries = fflate.unzipSync(result.bytes);
+    const [bytes] = Object.values(entries);
+    const bitmap = await loadImage(Buffer.from(bytes));
+    assert.deepEqual([bitmap.width, bitmap.height], [20000, 100]);
+  }
 });
