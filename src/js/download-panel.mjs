@@ -1,5 +1,9 @@
 import { defaultExportName, exportTargetPages, sameExportPlan } from "./export-job.mjs";
 
+export function isSelectionOnly(ui) {
+  return ui["export-scope"].value === "selected";
+}
+
 // ダウンロード欄の表示と、前回の書き出し設定・ファイルを保持する。
 // ページ・選択・元PDFは、必要なときに呼び出し元から読み取る。
 export function createDownloadPanel(ui, properties, context, onSubmit) {
@@ -12,7 +16,7 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
     const extension = ui["export-format"].value;
     return {
       extension, layout: extension === "pdf" ? pdfLayout : "zip",
-      selectionOnly: ui["export-scope"].value === "selected",
+      selectionOnly: isSelectionOnly(ui),
       customName: ui["output-name"].value,
       imageDpi: Number(ui["image-dpi"].value),
       jpegQuality: Number(quality.value),

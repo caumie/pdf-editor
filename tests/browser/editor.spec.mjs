@@ -158,7 +158,7 @@ for (const width of [1220, 320]) {
   });
 }
 
-test("選択ページのファイル名と出力内容が一致する", async ({ page }) => {
+test("対象範囲に応じて件数・自動備考・ファイル名と出力内容が一致する", async ({ page }) => {
   await openApp(page);
   await input(page).setInputFiles([
     await documentFile("A.pdf", { width: 100 }),
@@ -167,7 +167,13 @@ test("選択ページのファイル名と出力内容が一致する", async ({
   await expect(cards(page)).toHaveCount(2);
   await page.locator(".page-pick").nth(1).click();
   await download(page).click();
+  const count = page.locator("#export-menu-count");
+  const notes = page.locator("#pdf-notes");
+  await expect(count).toHaveText("書き出し対象 2ページ");
+  await expect(notes).toHaveValue("結合元PDF：\nA.pdf\nB.pdf");
   await page.locator("#export-scope").selectOption("selected");
+  await expect(count).toHaveText("書き出し対象 1ページ");
+  await expect(notes).toHaveValue("");
   await expect(page.locator("#output-name")).toHaveAttribute("placeholder", "B_edit.pdf");
   const result = await save(page);
   assert.equal(result.name, "B_edit.pdf");

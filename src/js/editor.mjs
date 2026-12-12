@@ -4,7 +4,8 @@ import { createDocumentPropertiesUi } from "./document-properties-panel.mjs";
 import { createUnsavedChangesGuard } from "./unsaved-changes.mjs";
 import { clearSavedEditorSettings } from "./settings-storage.mjs";
 import { bindSettingsMenu } from "./settings-menu.mjs";
-import { createDownloadPanel } from "./download-panel.mjs";
+import { exportTargetPages } from "./export-job.mjs";
+import { createDownloadPanel, isSelectionOnly } from "./download-panel.mjs";
 import { createEditorFiles } from "./editor-files.mjs";
 import { createPageActions } from "./page-actions.mjs";
 import { createPageList } from "./page-list.mjs";
@@ -65,7 +66,7 @@ const previewModeButtons = [...document.querySelectorAll("button[data-tool]")];
 const annotationAlignButtons = [...document.querySelectorAll("button[data-align]")];
 const filePickerButtons = document.querySelectorAll("[data-add]");
 const documentPropertiesUi = createDocumentPropertiesUi(ui, () => workspace.sourcePdfs,
-  () => ui["export-scope"].value === "selected" ? documentHistory.pages.filter(page => pageView.selectedPageIds.has(page.id)) : documentHistory.pages,
+  () => exportTargetPages(documentHistory.pages, pageView.selectedPageIds, isSelectionOnly(ui)),
   workspaceAvailable);
 const downloadPanel = createDownloadPanel(ui, documentPropertiesUi, () => ({
   pages: documentHistory.pages, selectedIds: pageView.selectedPageIds,

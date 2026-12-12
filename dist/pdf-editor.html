@@ -5356,6 +5356,10 @@ return { defaultExportName, exportTargetPages, createExportPlan, sameExportPlan,
 const _pdfEditorModule29 = (() => {
 const { defaultExportName, exportTargetPages, sameExportPlan } = _pdfEditorModule28;
 
+function isSelectionOnly(ui) {
+  return ui["export-scope"].value === "selected";
+}
+
 // ダウンロード欄の表示と、前回の書き出し設定・ファイルを保持する。
 // ページ・選択・元PDFは、必要なときに呼び出し元から読み取る。
 function createDownloadPanel(ui, properties, context, onSubmit) {
@@ -5368,7 +5372,7 @@ function createDownloadPanel(ui, properties, context, onSubmit) {
     const extension = ui["export-format"].value;
     return {
       extension, layout: extension === "pdf" ? pdfLayout : "zip",
-      selectionOnly: ui["export-scope"].value === "selected",
+      selectionOnly: isSelectionOnly(ui),
       customName: ui["output-name"].value,
       imageDpi: Number(ui["image-dpi"].value),
       jpegQuality: Number(quality.value),
@@ -5475,7 +5479,7 @@ function createDownloadPanel(ui, properties, context, onSubmit) {
   return { options, update, setOpen, setProgress, reuse, save, reset };
 }
 
-return { createDownloadPanel };
+return { isSelectionOnly, createDownloadPanel };
 })();
 
 // src/js/editor-files.mjs
@@ -8915,7 +8919,8 @@ const { createDocumentPropertiesUi } = _pdfEditorModule5;
 const { createUnsavedChangesGuard } = _pdfEditorModule6;
 const { clearSavedEditorSettings } = _pdfEditorModule1;
 const { bindSettingsMenu } = _pdfEditorModule7;
-const { createDownloadPanel } = _pdfEditorModule29;
+const { exportTargetPages } = _pdfEditorModule28;
+const { createDownloadPanel, isSelectionOnly } = _pdfEditorModule29;
 const { createEditorFiles } = _pdfEditorModule30;
 const { createPageActions } = _pdfEditorModule32;
 const { createPageList } = _pdfEditorModule34;
@@ -8976,7 +8981,7 @@ const previewModeButtons = [...document.querySelectorAll("button[data-tool]")];
 const annotationAlignButtons = [...document.querySelectorAll("button[data-align]")];
 const filePickerButtons = document.querySelectorAll("[data-add]");
 const documentPropertiesUi = createDocumentPropertiesUi(ui, () => workspace.sourcePdfs,
-  () => ui["export-scope"].value === "selected" ? documentHistory.pages.filter(page => pageView.selectedPageIds.has(page.id)) : documentHistory.pages,
+  () => exportTargetPages(documentHistory.pages, pageView.selectedPageIds, isSelectionOnly(ui)),
   workspaceAvailable);
 const downloadPanel = createDownloadPanel(ui, documentPropertiesUi, () => ({
   pages: documentHistory.pages, selectedIds: pageView.selectedPageIds,
