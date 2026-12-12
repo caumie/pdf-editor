@@ -71,13 +71,14 @@ function exportPageName({ name, pages, extension }, index) {
   return name + "_" + number + "." + extension;
 }
 
-async function createPageArchive(fflate, plan, createFile, report) {
+async function createPageArchive(fflate, plan, createFile, report, signal) {
   const chunks = [];
   const archive = new fflate.Zip((error, chunk) => {
     if (error) throw error;
     if (chunk.length) chunks.push(chunk);
   });
   for (const [index, page] of plan.pages.entries()) {
+    signal?.throwIfAborted();
     report("ZIPを作成中 " + (index + 1) + " / " + plan.pages.length);
     let blob;
     try {
@@ -86,12 +87,14 @@ async function createPageArchive(fflate, plan, createFile, report) {
       const detail = error instanceof ImageExportError || error instanceof ExportSourceError ? "\n" + error.message : "";
       throw new ExportSourceError("「" + exportPageName(plan, index) + "」を作成できませんでした。" + detail, { cause: error });
     }
+    signal?.throwIfAborted();
     // PDF、JPEG、PNGはZIPにそのまま格納する。
     const entry = new fflate.ZipPassThrough(exportPageName(plan, index));
     archive.add(entry);
     entry.push(new Uint8Array(await blob.arrayBuffer()), true);
     await new Promise(resolve => setTimeout(resolve, 0));
   }
+  signal?.throwIfAborted();
   archive.end();
   return new Blob(chunks, { type: "application/zip" });
 }
@@ -100,8 +103,21 @@ export function createExportRunner(pdfExporter, fflate) {
   return async function runExportPlan(plan, output) {
     const { pages, sources, layout, extension, dpi } = plan;
     const report = output.report ?? (() => {});
+    const { signal } = output;
+    signal?.throwIfAborted();
     const image = extension !== "pdf";
     const inputPdfs = image ? null : await pdfExporter.loadExportSourcePdfs(sources);
+    signal?.throwIfAborted();
+    let lastYield = performance.now();
+    async function onPage(index) {
+      report("PDFを作成中 " + (index + 1) + " / " + pages.length);
+      // 同期処理が続く文書でも、描画と中断の操作を受け付ける。
+      if (performance.now() - lastYield >= 40) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        lastYield = performance.now();
+      }
+      signal?.throwIfAborted();
+    }
     const createFile = image
       ? async ([page]) => {
         const source = sources.get(page.sourcePdfId);
@@ -109,13 +125,21 @@ export function createExportRunner(pdfExporter, fflate) {
         const sourcePage = await source.reader.getPage(page.sourceIndex + 1);
         return exportPageImage(sourcePage, page, plan);
       }
-      : async outputPages => new Blob([await pdfExporter.assembleOutputPdf(outputPages, inputPdfs, plan.pdfSettings)], { type: "application/pdf" });
+      : async outputPages => {
+        const bytes = await pdfExporter.assembleOutputPdf(outputPages, inputPdfs, plan.pdfSettings,
+          layout === "combined" ? onPage : undefined);
+        return new Blob([bytes], { type: "application/pdf" });
+      };
 
-    if (layout === "zip") {
-      output.download(await createPageArchive(fflate, plan, createFile, report), exportResultFilename(plan));
-    } else {
-      report("PDFを作成中…");
-      output.download(await createFile(pages), exportResultFilename(plan));
+    const blob = layout === "zip"
+      ? await createPageArchive(fflate, plan, createFile, report, signal)
+      : await createFile(pages);
+    signal?.throwIfAborted();
+    if (signal && layout === "combined") {
+      // 最終ページの処理中に受け付けた中断も、ダウンロード前に反映する。
+      await new Promise(resolve => setTimeout(resolve, 0));
+      signal.throwIfAborted();
     }
+    output.download(blob, exportResultFilename(plan));
   };
 }

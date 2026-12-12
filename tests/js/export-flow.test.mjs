@@ -241,3 +241,21 @@ test("PNGは描画済みの画素を保ち、指定DPIを記録してZIPに格�
   decoded.drawImage(image, 0, 0);
   assert.deepEqual([...decoded.getImageData(100, 100, 1, 1).data], [49, 128, 204, 255]);
 });
+
+test("ZIPの途中と結合PDFの生成直後に中断してもダウンロードしない", async () => {
+  for (const layout of ["zip", "combined"]) {
+    const controller = new AbortController();
+    let attempts = 0;
+    const runner = createExportRunner({
+      loadExportSourcePdfs: async () => new Map(),
+      async assembleOutputPdf() {
+        attempts++;
+        controller.abort();
+        return new Uint8Array([1]);
+      },
+    }, fflate);
+    const plan = { pages: [{}, {}, {}], sources: new Map(), name: "試作", extension: "pdf", layout };
+    await assert.rejects(runner(plan, { signal: controller.signal, download: assert.fail }), { name: "AbortError" });
+    assert.equal(attempts, 1);
+  }
+});

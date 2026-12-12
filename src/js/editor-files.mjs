@@ -202,11 +202,14 @@ export function createEditorFiles({
     const restoreFocus = !ui["export-form"].hidden;
     downloadPanel.setOpen(false);
     await runWorkspaceJob(async () => {
-      downloadPanel.setProgress(true);
+      const signal = downloadPanel.setProgress(true);
       try {
         if (!downloadPanel.reuse(plan)) {
           await waitForExportPaint();
-          await runExport(plan, { download: (blob, filename) => downloadPanel.save(plan, blob, filename) });
+          await runExport(plan, {
+            signal, report: downloadPanel.reportProgress,
+            download: (blob, filename) => downloadPanel.save(plan, blob, filename),
+          });
         }
         if (exportsWholeDocumentAsPdf(plan, documentHistory.pages)) unsavedChanges.markSaved();
         const duplicateWarning = plan.extension === "pdf" && plan.layout === "combined"

@@ -35,6 +35,10 @@
       </div>
       <div class="header-output" id="header-output">
         <button class="button primary" id="export-menu-toggle" type="button" aria-expanded="false" aria-controls="export-form" disabled><span class="operation-label" data-idle="ダウンロード" data-working="書き出し中…"><span id="export-menu-label">ダウンロード</span></span><span class="export-indicator" aria-hidden="true"><span id="export-menu-arrow"><svg class="tool-icon" viewBox="0 0 24 24"><path d="M4 8l8 8 8-8"/></svg></span><span class="export-spinner" id="export-spinner" hidden></span></span></button>
+        <div class="export-progress" id="export-progress" hidden>
+          <span id="export-progress-text" role="status"></span>
+          <button class="button" id="export-cancel" type="button">中断</button>
+        </div>
         <form class="export-form" id="export-form" aria-labelledby="export-title" autocomplete="off" hidden>
           <h2 id="export-title">書き出し設定</h2>
           <div class="export-fields">

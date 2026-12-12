@@ -323,7 +323,7 @@ button.button.icon-button[aria-pressed="true"] {
 }
 
 /* ダウンロード・設定メニュー */
-.export-form, .settings-menu {
+.export-form, .settings-menu, .export-progress {
   position: absolute;
   inset: calc(100% + 8px) 0 auto auto;
   border: 1px solid var(--line);
@@ -332,6 +332,16 @@ button.button.icon-button[aria-pressed="true"] {
   color: var(--ink);
   box-shadow: 0 12px 36px #10234740;
 }
+.export-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100vw - 2 * var(--gutter));
+  padding: 10px 12px;
+  font-variant-numeric: tabular-nums;
+}
+#export-cancel { flex: none; }
 .export-form {
   width: min(460px, calc(100vw - 2 * var(--gutter)));
   max-height: min(82dvh, calc(100dvh - 100px));
@@ -1558,6 +1568,10 @@ main {
       </div>
       <div class="header-output" id="header-output">
         <button class="button primary" id="export-menu-toggle" type="button" aria-expanded="false" aria-controls="export-form" disabled><span class="operation-label" data-idle="ダウンロード" data-working="書き出し中…"><span id="export-menu-label">ダウンロード</span></span><span class="export-indicator" aria-hidden="true"><span id="export-menu-arrow"><svg class="tool-icon" viewBox="0 0 24 24"><path d="M4 8l8 8 8-8"/></svg></span><span class="export-spinner" id="export-spinner" hidden></span></span></button>
+        <div class="export-progress" id="export-progress" hidden>
+          <span id="export-progress-text" role="status"></span>
+          <button class="button" id="export-cancel" type="button">中断</button>
+        </div>
         <form class="export-form" id="export-form" aria-labelledby="export-title" autocomplete="off" hidden>
           <h2 id="export-title">書き出し設定</h2>
           <div class="export-fields">
@@ -4854,7 +4868,7 @@ function createPdfExporter(pdfLib) {
     return inputPdfs;
   }
 
-  async function assembleOutputPdf(pages, inputPdfs, settings = {}) {
+  async function assembleOutputPdf(pages, inputPdfs, settings = {}, onPage) {
     if (!pages.length) throw new ExportSourceError("保存するページがありません。");
     const result = await pdfLib.PDFDocument.create();
     const pagesBySource = new Map();
@@ -4890,7 +4904,8 @@ function createPdfExporter(pdfLib) {
       // ページ別ZIPでは各PDFの先頭がそのページになる。先頭の元PDFにICCがなければ他から借りない。
       if (id === pages[0].sourcePdfId) copyPdfOutputIntents(pdfLib, result, source, copier);
     }
-    for (const page of pages) {
+    for (const [index, page] of pages.entries()) {
+      if (onPage) await onPage(index);
       const copy = copiesById.get(page.id);
       if (page.addedRotation) {
         copy.setRotation(pdfLib.degrees(normalizeRotation(copy.getRotation().angle + page.addedRotation)));
@@ -5309,13 +5324,14 @@ function exportPageName({ name, pages, extension }, index) {
   return name + "_" + number + "." + extension;
 }
 
-async function createPageArchive(fflate, plan, createFile, report) {
+async function createPageArchive(fflate, plan, createFile, report, signal) {
   const chunks = [];
   const archive = new fflate.Zip((error, chunk) => {
     if (error) throw error;
     if (chunk.length) chunks.push(chunk);
   });
   for (const [index, page] of plan.pages.entries()) {
+    signal?.throwIfAborted();
     report("ZIPを作成中 " + (index + 1) + " / " + plan.pages.length);
     let blob;
     try {
@@ -5324,12 +5340,14 @@ async function createPageArchive(fflate, plan, createFile, report) {
       const detail = error instanceof ImageExportError || error instanceof ExportSourceError ? "\n" + error.message : "";
       throw new ExportSourceError("「" + exportPageName(plan, index) + "」を作成できませんでした。" + detail, { cause: error });
     }
+    signal?.throwIfAborted();
     // PDF、JPEG、PNGはZIPにそのまま格納する。
     const entry = new fflate.ZipPassThrough(exportPageName(plan, index));
     archive.add(entry);
     entry.push(new Uint8Array(await blob.arrayBuffer()), true);
     await new Promise(resolve => setTimeout(resolve, 0));
   }
+  signal?.throwIfAborted();
   archive.end();
   return new Blob(chunks, { type: "application/zip" });
 }
@@ -5338,8 +5356,21 @@ function createExportRunner(pdfExporter, fflate) {
   return async function runExportPlan(plan, output) {
     const { pages, sources, layout, extension, dpi } = plan;
     const report = output.report ?? (() => {});
+    const { signal } = output;
+    signal?.throwIfAborted();
     const image = extension !== "pdf";
     const inputPdfs = image ? null : await pdfExporter.loadExportSourcePdfs(sources);
+    signal?.throwIfAborted();
+    let lastYield = performance.now();
+    async function onPage(index) {
+      report("PDFを作成中 " + (index + 1) + " / " + pages.length);
+      // 同期処理が続く文書でも、描画と中断の操作を受け付ける。
+      if (performance.now() - lastYield >= 40) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        lastYield = performance.now();
+      }
+      signal?.throwIfAborted();
+    }
     const createFile = image
       ? async ([page]) => {
         const source = sources.get(page.sourcePdfId);
@@ -5347,14 +5378,22 @@ function createExportRunner(pdfExporter, fflate) {
         const sourcePage = await source.reader.getPage(page.sourceIndex + 1);
         return exportPageImage(sourcePage, page, plan);
       }
-      : async outputPages => new Blob([await pdfExporter.assembleOutputPdf(outputPages, inputPdfs, plan.pdfSettings)], { type: "application/pdf" });
+      : async outputPages => {
+        const bytes = await pdfExporter.assembleOutputPdf(outputPages, inputPdfs, plan.pdfSettings,
+          layout === "combined" ? onPage : undefined);
+        return new Blob([bytes], { type: "application/pdf" });
+      };
 
-    if (layout === "zip") {
-      output.download(await createPageArchive(fflate, plan, createFile, report), exportResultFilename(plan));
-    } else {
-      report("PDFを作成中…");
-      output.download(await createFile(pages), exportResultFilename(plan));
+    const blob = layout === "zip"
+      ? await createPageArchive(fflate, plan, createFile, report, signal)
+      : await createFile(pages);
+    signal?.throwIfAborted();
+    if (signal && layout === "combined") {
+      // 最終ページの処理中に受け付けた中断も、ダウンロード前に反映する。
+      await new Promise(resolve => setTimeout(resolve, 0));
+      signal.throwIfAborted();
     }
+    output.download(blob, exportResultFilename(plan));
   };
 }
 
@@ -5421,10 +5460,27 @@ function createDownloadPanel(ui, properties, context, onSubmit) {
     else if (restoreFocus) ui["export-menu-toggle"].focus();
   }
 
+  let controller;
+  ui["export-cancel"].addEventListener("click", () => {
+    if (!controller) return;
+    controller.abort(new DOMException("書き出しを中断しました。編集内容は残っています。", "AbortError"));
+    ui["export-cancel"].disabled = true;
+    ui["export-progress-text"].textContent = "中断しています…";
+  });
+
+  function reportProgress(message) {
+    if (!controller?.signal.aborted) ui["export-progress-text"].textContent = message;
+  }
+
   function setProgress(active) {
+    controller = active ? new AbortController() : null;
+    ui["export-progress"].hidden = !active;
+    ui["export-cancel"].disabled = !active;
+    reportProgress(active ? "準備中…" : "");
     ui["export-spinner"].hidden = !active;
     ui["export-menu-arrow"].hidden = active;
     ui["export-menu-label"].textContent = active ? "書き出し中…" : "ダウンロード";
+    return controller?.signal;
   }
 
   function clearDownload() {
@@ -5494,7 +5550,7 @@ function createDownloadPanel(ui, properties, context, onSubmit) {
   }
   document.addEventListener("pointerdown", closeOutside);
   document.addEventListener("focusin", closeOutside);
-  return { options, update, setOpen, setProgress, reuse, save, reset };
+  return { options, update, setOpen, setProgress, reportProgress, reuse, save, reset };
 }
 
 return { isSelectionOnly, createDownloadPanel };
@@ -5706,11 +5762,14 @@ function createEditorFiles({
     const restoreFocus = !ui["export-form"].hidden;
     downloadPanel.setOpen(false);
     await runWorkspaceJob(async () => {
-      downloadPanel.setProgress(true);
+      const signal = downloadPanel.setProgress(true);
       try {
         if (!downloadPanel.reuse(plan)) {
           await waitForExportPaint();
-          await runExport(plan, { download: (blob, filename) => downloadPanel.save(plan, blob, filename) });
+          await runExport(plan, {
+            signal, report: downloadPanel.reportProgress,
+            download: (blob, filename) => downloadPanel.save(plan, blob, filename),
+          });
         }
         if (exportsWholeDocumentAsPdf(plan, documentHistory.pages)) unsavedChanges.markSaved();
         const duplicateWarning = plan.extension === "pdf" && plan.layout === "combined"

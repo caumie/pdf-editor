@@ -268,3 +268,34 @@ test("画面で追加した矩形がPDFの注釈として出力される", async
   assert.equal(annotations.size(), 1);
   assert.equal(annotations.lookup(0).lookup(pdfLib.PDFName.of("Subtype")).toString(), "/Square");
 });
+
+test("ページ別出力の進捗から中断し、文書を保持して再試行できる", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await openApp(page);
+  await input(page).setInputFiles([await documentFile("A.pdf"), await documentFile("B.pdf")]);
+  await download(page).click();
+  await page.locator("#export-layout").selectOption("zip");
+  const files = [];
+  page.on("download", file => files.push(file));
+  // 小さな原稿でも1ページ目の処理中に確実に中断する。
+  await page.evaluate(() => {
+    const status = document.querySelector("#export-progress-text");
+    const watch = new MutationObserver(() => {
+      if (!status.textContent.includes("1 / 2")) return;
+      watch.disconnect();
+      const cancel = document.querySelector("#export-cancel");
+      const bounds = cancel.getBoundingClientRect();
+      if (bounds.width && bounds.left >= 0 && bounds.right <= innerWidth) cancel.click();
+    });
+    watch.observe(status, { childList: true });
+  });
+  await page.locator("#export-submit").click();
+  await expect(message(page)).toContainText("中断しました");
+  await expect(page.locator("#export-progress")).toBeHidden();
+  await expect(cards(page)).toHaveCount(2);
+  await expect(page.locator("#undo")).toBeEnabled();
+  assert.equal(files.length, 0);
+  await download(page).click();
+  assert.match((await save(page)).name, /\.zip$/);
+  assert.equal(files.length, 1);
+});

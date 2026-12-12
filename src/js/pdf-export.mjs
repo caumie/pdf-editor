@@ -112,7 +112,7 @@ export function createPdfExporter(pdfLib) {
     return inputPdfs;
   }
 
-  async function assembleOutputPdf(pages, inputPdfs, settings = {}) {
+  async function assembleOutputPdf(pages, inputPdfs, settings = {}, onPage) {
     if (!pages.length) throw new ExportSourceError("保存するページがありません。");
     const result = await pdfLib.PDFDocument.create();
     const pagesBySource = new Map();
@@ -148,7 +148,8 @@ export function createPdfExporter(pdfLib) {
       // ページ別ZIPでは各PDFの先頭がそのページになる。先頭の元PDFにICCがなければ他から借りない。
       if (id === pages[0].sourcePdfId) copyPdfOutputIntents(pdfLib, result, source, copier);
     }
-    for (const page of pages) {
+    for (const [index, page] of pages.entries()) {
+      if (onPage) await onPage(index);
       const copy = copiesById.get(page.id);
       if (page.addedRotation) {
         copy.setRotation(pdfLib.degrees(normalizeRotation(copy.getRotation().angle + page.addedRotation)));

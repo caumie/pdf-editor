@@ -56,10 +56,27 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
     else if (restoreFocus) ui["export-menu-toggle"].focus();
   }
 
+  let controller;
+  ui["export-cancel"].addEventListener("click", () => {
+    if (!controller) return;
+    controller.abort(new DOMException("書き出しを中断しました。編集内容は残っています。", "AbortError"));
+    ui["export-cancel"].disabled = true;
+    ui["export-progress-text"].textContent = "中断しています…";
+  });
+
+  function reportProgress(message) {
+    if (!controller?.signal.aborted) ui["export-progress-text"].textContent = message;
+  }
+
   function setProgress(active) {
+    controller = active ? new AbortController() : null;
+    ui["export-progress"].hidden = !active;
+    ui["export-cancel"].disabled = !active;
+    reportProgress(active ? "準備中…" : "");
     ui["export-spinner"].hidden = !active;
     ui["export-menu-arrow"].hidden = active;
     ui["export-menu-label"].textContent = active ? "書き出し中…" : "ダウンロード";
+    return controller?.signal;
   }
 
   function clearDownload() {
@@ -129,5 +146,5 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
   }
   document.addEventListener("pointerdown", closeOutside);
   document.addEventListener("focusin", closeOutside);
-  return { options, update, setOpen, setProgress, reuse, save, reset };
+  return { options, update, setOpen, setProgress, reportProgress, reuse, save, reset };
 }

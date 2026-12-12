@@ -177,7 +177,7 @@ function createBrowserHarness(html) {
   };
   const errors = [];
   const context = vm.createContext({
-    document, window, Blob, ArrayBuffer, structuredClone, TextEncoder, TextDecoder, Uint8Array, testLibraries,
+    document, window, AbortController, DOMException, Blob, ArrayBuffer, structuredClone, TextEncoder, TextDecoder, Uint8Array, testLibraries,
     setTimeout, clearTimeout, requestAnimationFrame: fn => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
     performance, crypto, getComputedStyle: () => ({ paddingLeft: "0", paddingRight: "0", paddingTop: "0", paddingBottom: "0" }),
     console: { warn: (...messages) => errors.push(messages.at(-1)), error: error => errors.push(error) },
