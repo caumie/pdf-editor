@@ -1,3 +1,4 @@
+import { layoutAnnotationRegion } from "./preview-detail.mjs";
 import { createAnnotationGestures } from "./annotation-gestures.mjs";
 import { drawingStyleRanges, loadDrawingStyles, normalizeDrawingStyle, saveDrawingStyles, styleInputProperties, toolStyleFields } from "./drawing-styles.mjs";
 import { createAnnotationCopies } from "./annotation-clipboard.mjs";
@@ -465,12 +466,36 @@ export function createAnnotationTools({
         annotations = annotations.map(annotation => byId.get(annotation.id) ?? annotation);
       }
     }
-    drawAnnotationsOnCanvas(annotationOverlay, preview.bitmap.viewport, annotations, {
+    const marks = ui["preview-marks"];
+    const highlights = ui["preview-highlights"];
+    const region = annotations.length && layoutAnnotationRegion(previewStage, annotationOverlay,
+      preview.bitmap.viewport, marks, highlights);
+    marks.hidden = !region;
+    if (!region) {
+      highlights.hidden = true;
+      for (const canvas of [marks, highlights]) {
+        if (canvas.width) canvas.width = canvas.height = 0;
+      }
+      return;
+    }
+    drawAnnotationsOnCanvas(marks, region, annotations, {
       ids: hasAnnotationGroupSelection() ? annotationEditor.selectedIds : undefined,
       id: visibleHandleAnnotationId(),
       candidateId: annotationEditor.selectionHover ? annotationEditor.hoveredId : null,
-    }, undefined, ui["preview-highlights"]);
+    }, undefined, highlights);
   }
+
+  // ポインターの入力点はすべて処理し、画面の描き直しだけをまとめる。
+  let frame = null;
+  function requestAnnotationFrame() {
+    if (frame !== null || !preview.bitmap) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      drawPreviewAnnotations();
+    });
+  }
+  preview.requestAnnotationFrame = requestAnnotationFrame;
+  previewStage.addEventListener("scroll", requestAnnotationFrame);
 
   const gestures = createAnnotationGestures({
     preview, pageView, annotationOverlay, interaction, ui, workspace,
@@ -482,7 +507,7 @@ export function createAnnotationTools({
     setAnnotationSelection,
     toggleAnnotationSelection,
     styleForNewAnnotation,
-    drawPreviewAnnotations,
+    drawPreviewAnnotations: requestAnnotationFrame,
     updatePageAnnotations,
     selectAnnotation,
     openTextEditor,

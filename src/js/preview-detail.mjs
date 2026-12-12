@@ -136,3 +136,28 @@ export function createPreviewDetail(stage, canRefine) {
 
   return { clear, detach, setPages, schedule, refine };
 }
+
+// 入力は用紙全体で受け取り、描画だけを表示範囲に切り出す。
+export function layoutAnnotationRegion(stage, surface, viewport, marks, highlights) {
+  const bounds = surface.getBoundingClientRect();
+  const box = stage.getBoundingClientRect();
+  const visible = visibleRegion(bounds, box);
+  if (!visible) return null;
+  const region = withPanMargin(visible, bounds);
+  const ratio = cappedRasterScale(region, previewPixelRatio());
+  const width = Math.ceil(region.width * ratio);
+  const height = Math.ceil(region.height * ratio);
+  if (marks.width !== width) marks.width = width;
+  if (marks.height !== height) marks.height = height;
+  for (const canvas of [marks, highlights]) {
+    canvas.style.left = region.x / bounds.width * 100 + "%";
+    canvas.style.top = region.y / bounds.height * 100 + "%";
+    canvas.style.width = region.width / bounds.width * 100 + "%";
+    canvas.style.height = region.height / bounds.height * 100 + "%";
+  }
+  const sx = bounds.width / viewport.width;
+  const sy = bounds.height / viewport.height;
+  const [a, b, c, d, e, f] = viewport.transform;
+  return { width: region.width, height: region.height,
+    transform: [a * sx, b * sy, c * sx, d * sy, e * sx - region.x, f * sy - region.y] };
+}

@@ -144,3 +144,17 @@ test("ズームが確定するまでは補助描画を始めない", async t => 
   await f.settle();
   assert.equal(f.crops.length, 1);
 });
+
+test("90度回転した拡大ページで注釈の描画面だけを切り取り、PDF座標を維持する", async () => {
+  const { layoutAnnotationRegion } = await import("../../src/js/preview-detail.mjs");
+  const stage = { getBoundingClientRect: () => ({ left: 100, top: 50, right: 700, bottom: 450 }) };
+  const surface = { getBoundingClientRect: () => ({ left: -900, top: -950, width: 8000, height: 6000 }) };
+  const marks = { style: {} }, highlights = { style: {} };
+  const result = layoutAnnotationRegion(stage, surface, {
+    width: 800, height: 600, transform: [0, 1, 1, 0, 0, 0],
+  }, marks, highlights);
+  assert.deepEqual(result.transform, [0, 10, 10, 0, -904, -904]);
+  assert.equal(result.width, 792);
+  assert.equal(result.height, 592);
+  assert.deepEqual(marks.style, highlights.style);
+});

@@ -231,7 +231,7 @@ function clearDocument() {
   ui["preview-shadows"].replaceChildren();
   ui["preview-companions"].replaceChildren();
   ui["preview-base"].replaceChildren();
-  annotationOverlay.width = annotationOverlay.height = 0;
+  ui["preview-marks"].width = ui["preview-marks"].height = 0;
   ui["preview-highlights"].width = ui["preview-highlights"].height = 0;
   ui["preview-highlights"].hidden = true;
   tools.setPreviewTool(null);

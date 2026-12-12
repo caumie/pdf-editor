@@ -145,7 +145,6 @@ for (const direction of ["left", "right", "vertical"]) test("見開きのペー�
     assert(parseFloat(ui["preview-companions"].children[0].style.top) > parseFloat(ui["preview-active-page"].style.height));
     assert.equal(ui["preview-companions"].children[0].style.left, "0%");
   }
-  assert.equal(context.annotationOverlay.width, ui["preview-base"].children[0].width);
   // アクティブページの通常の編集だけでは、PDF本文を描画し直さない。
   pages[0] = { ...pages[0], annotations: [{ id: 9, kind: "rect" }] };
   await context.renderPreview(); assert.equal(renders.length, 2);

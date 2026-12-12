@@ -337,3 +337,39 @@ test("拡大とパンを保ち、3ページ前の下地と同じ位置の精細�
   assert.equal(await page.evaluate(() => window.originalLayers.length === 2 &&
     window.originalLayers.every(c => c.parentNode === document.querySelector("#preview-base"))), true);
 });
+
+test("高倍率の注釈は画面の密度で描画し、パン後も用紙上の位置に追従する", async ({ browser }) => {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: 2 });
+  try {
+    await openApp(page);
+    await input(page).setInputFiles(await documentFile("zoom.pdf"));
+    await expect(page.locator("#preview-sheet")).toBeVisible();
+    await page.locator("#preview-tools-toggle").click();
+    await page.locator('[data-tool="rect"]').click();
+    await page.evaluate(() => {
+      for (let i = 0; i < 12; i++) document.querySelector("#zoom-in").click();
+    });
+    await expect(page.locator(".preview-detail")).toBeVisible();
+    const stage = page.locator("#preview-stage");
+    const box = await stage.boundingBox();
+    const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 160, y + 120, { steps: 5 });
+    await page.mouse.up();
+    const marks = page.locator("#preview-marks");
+    await expect(marks).toBeVisible();
+    const painted = (x, y) => marks.evaluate((canvas, [x, y]) => {
+      const bounds = canvas.getBoundingClientRect();
+      const scale = canvas.width / bounds.width;
+      if (Math.abs(scale - 2) > .01 || canvas.width >= 3000) return false;
+      const data = canvas.getContext("2d").getImageData((x - bounds.left) * scale - 3, (y - bounds.top) * scale - 3, 7, 7).data;
+      return data.some((value, i) => i % 4 === 3 && value > 0);
+    }, [x, y]);
+    await expect.poll(() => painted(x, y + 40)).toBe(true);
+    await stage.evaluate(el => el.scrollBy(135, 110));
+    await expect.poll(() => painted(x - 135, y - 70)).toBe(true);
+  } finally {
+    await page.close();
+  }
+});

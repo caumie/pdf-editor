@@ -179,7 +179,7 @@ export function createPreviewController({
         key, rasterZoom: zoom, displayZoom: zoom, spread: { width: rendered.width, height: rendered.height, x: active.x, y: active.y } };
       updatePreviewMeta();
       const pageLayers = mountPreviewPages({ activePage: ui["preview-active-page"], base: ui["preview-base"],
-        shadows: ui["preview-shadows"], companions: ui["preview-companions"], surface: ui["preview-surface"], overlay: annotationOverlay },
+        shadows: ui["preview-shadows"], companions: ui["preview-companions"], surface: ui["preview-surface"] },
         rendered, models, indexes, activeIndex, (model, event) => {
           if (event.detail !== 0 && interaction.suppressPreviewClick) { interaction.suppressPreviewClick = false; return; }
           if (workspace.busy) return;
@@ -327,6 +327,7 @@ export function createPreviewController({
       stage.scrollTop = (sheetHeight - stageHeight) / 2;
     }
     previewDetail.schedule();
+    preview.requestAnnotationFrame?.();
   }
 
   function stopPreviewZoom() {

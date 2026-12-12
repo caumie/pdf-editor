@@ -38,7 +38,6 @@ export function mountPreviewPages(nodes, rendered, models, indexes, activeIndex,
   nodes.shadows.replaceChildren(...shadows);
   nodes.companions.replaceChildren(...companions);
   nodes.surface.dataset.spread = String(indexes.length > 1);
-  nodes.overlay.width = active.canvas.width; nodes.overlay.height = active.canvas.height;
   return pageLayers;
 }
 

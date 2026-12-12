@@ -284,6 +284,7 @@ test("複数選択中はCtrl／Commandでポインター下の候補を表示し
   const { context: c, pointer } = fixture();
   Object.assign(c, { annotationBounds, hitTestAnnotation,
     renderTextAnnotationImage() {},
+    layoutAnnotationRegion: () => viewport,
     drawAnnotationsOnCanvas(_canvas, _viewport, _annotations, selection) { c.selectionDrawing = selection; },
   });
   for (const name of ["annotationAt", "visibleHandleAnnotationId", "drawPreviewAnnotations", "setPreviewHover", "updatePreviewHover"]) {

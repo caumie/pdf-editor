@@ -1195,12 +1195,11 @@ main {
 }
 
 /* キャンバスと注釈操作 */
-.preview-highlights {
+.preview-highlights, .preview-marks {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
   pointer-events: none;
+}
+.preview-highlights {
   mix-blend-mode: multiply;
 }
 .preview-overlay {
@@ -1828,7 +1827,8 @@ main {
               <div class="preview-page" id="preview-active-page" role="group" aria-label="編集中のページ">
                 <div id="preview-base"></div>
                 <canvas id="preview-highlights" class="preview-highlights" aria-hidden="true" hidden></canvas>
-                <canvas class="preview-overlay" id="preview-overlay" aria-hidden="true"></canvas>
+                <canvas id="preview-marks" class="preview-marks" aria-hidden="true" hidden></canvas>
+                <div class="preview-overlay" id="preview-overlay" aria-hidden="true"></div>
                 <div class="preview-selection-box" id="preview-selection-box" aria-hidden="true" hidden></div>
                 <div class="preview-text-layer textLayer" id="preview-text-layer" hidden></div>
               </div>
@@ -2911,7 +2911,7 @@ function drawAnnotationsOnCanvas(canvas, viewport, annotations, selection = null
   }
   const textScale = Math.max(defaultTextRasterScale, requestedTextScale);
   for (const annotation of annotations) {
-    if (!isHighlightAnnotation(annotation)) drawAnnotation(ctx, annotation, textScale);
+    if (!isHighlightAnnotation(annotation)) drawAnnotation(ctx, annotation, textScale, Boolean(selection));
   }
   if (selection) {
     const [a, b] = viewport.transform;
@@ -2973,14 +2973,22 @@ function renderTextAnnotationImage(annotation, requestedScale = defaultTextRaste
   if (cacheable && cached) return cached;
   const canvas = document.createElement("canvas");
   const layout = cached?.layout ?? layoutAnnotationText(canvas, annotation);
-  const { font, pad, lines, lineHeight, firstBaseline, width, height } = layout;
-  const note = annotation.kind === "note";
+  const { width, height } = layout;
   const resolution = Math.min(requestedScale, 8192 / Math.max(width, height), Math.sqrt(14_000_000 / (width * height)));
   canvas.width = Math.ceil(width * resolution);
   canvas.height = Math.ceil(height * resolution);
   // リサイズでコンテキストの設定が初期化される。
   const paint = canvas.getContext("2d");
   paint.scale(canvas.width / width, canvas.height / height);
+  paintAnnotationText(paint, annotation, layout);
+  const raster = { canvas, width, height, layout };
+  if (cacheable) textAnnotationImages.set(annotation, raster);
+  return raster;
+}
+
+function paintAnnotationText(paint, annotation, layout) {
+  const { font, pad, lines, lineHeight, firstBaseline, width, height } = layout;
+  const note = annotation.kind === "note";
   const fillOpacity = annotationFillOpacity(annotation);
   if (note && fillOpacity > 0) {
     paint.save();
@@ -2999,9 +3007,6 @@ function renderTextAnnotationImage(annotation, requestedScale = defaultTextRaste
   paint.textBaseline = "alphabetic";
   paint.fillStyle = note ? noteInkColor(annotation.color, fillOpacity) : annotation.color;
   lines.forEach((line, index) => paint.fillText(line, pad, firstBaseline + index * lineHeight));
-  const raster = { canvas, width, height, layout };
-  if (cacheable) textAnnotationImages.set(annotation, raster);
-  return raster;
 }
 
 function layoutAnnotationText(canvas, annotation) {
@@ -3088,7 +3093,7 @@ function drawOriginalAppearance(ctx, annotation) {
   return true;
 }
 
-function drawAnnotation(ctx, annotation, textScale) {
+function drawAnnotation(ctx, annotation, textScale, directText = false) {
   if (drawOriginalAppearance(ctx, annotation)) return;
   ctx.save();
   if (annotation.kind === "external") {
@@ -3111,7 +3116,7 @@ function drawAnnotation(ctx, annotation, textScale) {
     ctx.scale(1, -1);
     if (image) ctx.drawImage(image, -width / 2, -height / 2, width, height);
   } else if (isTextAnnotation(annotation.kind)) {
-    const { canvas, width, height } = renderTextAnnotationImage(annotation, textScale);
+    const { canvas, width, height, layout } = renderTextAnnotationImage(annotation, textScale);
     ctx.translate(annotation.x, annotation.y);
     ctx.rotate(annotation.rotation * Math.PI / 180);
     ctx.scale(1, -1);
@@ -3134,7 +3139,8 @@ function drawAnnotation(ctx, annotation, textScale) {
         ctx.restore();
       }
     }
-    ctx.drawImage(canvas, 0, 0, width, height);
+    if (directText) paintAnnotationText(ctx, annotation, layout);
+    else ctx.drawImage(canvas, 0, 0, width, height);
     if (textScale > defaultTextRasterScale) canvas.width = canvas.height = 0;
   } else if (annotation.kind === "rect") {
     const { left, bottom, width, height } = annotationBounds(annotation);
@@ -6611,7 +6617,6 @@ function mountPreviewPages(nodes, rendered, models, indexes, activeIndex, activa
   nodes.shadows.replaceChildren(...shadows);
   nodes.companions.replaceChildren(...companions);
   nodes.surface.dataset.spread = String(indexes.length > 1);
-  nodes.overlay.width = active.canvas.width; nodes.overlay.height = active.canvas.height;
   return pageLayers;
 }
 
@@ -6924,7 +6929,32 @@ function createPreviewDetail(stage, canRefine) {
   return { clear, detach, setPages, schedule, refine };
 }
 
-return { createPreviewDetail };
+// 入力は用紙全体で受け取り、描画だけを表示範囲に切り出す。
+function layoutAnnotationRegion(stage, surface, viewport, marks, highlights) {
+  const bounds = surface.getBoundingClientRect();
+  const box = stage.getBoundingClientRect();
+  const visible = visibleRegion(bounds, box);
+  if (!visible) return null;
+  const region = withPanMargin(visible, bounds);
+  const ratio = cappedRasterScale(region, previewPixelRatio());
+  const width = Math.ceil(region.width * ratio);
+  const height = Math.ceil(region.height * ratio);
+  if (marks.width !== width) marks.width = width;
+  if (marks.height !== height) marks.height = height;
+  for (const canvas of [marks, highlights]) {
+    canvas.style.left = region.x / bounds.width * 100 + "%";
+    canvas.style.top = region.y / bounds.height * 100 + "%";
+    canvas.style.width = region.width / bounds.width * 100 + "%";
+    canvas.style.height = region.height / bounds.height * 100 + "%";
+  }
+  const sx = bounds.width / viewport.width;
+  const sy = bounds.height / viewport.height;
+  const [a, b, c, d, e, f] = viewport.transform;
+  return { width: region.width, height: region.height,
+    transform: [a * sx, b * sy, c * sx, d * sy, e * sx - region.x, f * sy - region.y] };
+}
+
+return { createPreviewDetail, layoutAnnotationRegion };
 })();
 
 // src/js/preview-controller.mjs
@@ -7110,7 +7140,7 @@ function createPreviewController({
         key, rasterZoom: zoom, displayZoom: zoom, spread: { width: rendered.width, height: rendered.height, x: active.x, y: active.y } };
       updatePreviewMeta();
       const pageLayers = mountPreviewPages({ activePage: ui["preview-active-page"], base: ui["preview-base"],
-        shadows: ui["preview-shadows"], companions: ui["preview-companions"], surface: ui["preview-surface"], overlay: annotationOverlay },
+        shadows: ui["preview-shadows"], companions: ui["preview-companions"], surface: ui["preview-surface"] },
         rendered, models, indexes, activeIndex, (model, event) => {
           if (event.detail !== 0 && interaction.suppressPreviewClick) { interaction.suppressPreviewClick = false; return; }
           if (workspace.busy) return;
@@ -7258,6 +7288,7 @@ function createPreviewController({
       stage.scrollTop = (sheetHeight - stageHeight) / 2;
     }
     previewDetail.schedule();
+    preview.requestAnnotationFrame?.();
   }
 
   function stopPreviewZoom() {
@@ -8460,6 +8491,7 @@ return { selectedPageText, selectedHighlightQuads };
 
 // src/js/annotation-tools.mjs
 const _pdfEditorModule46 = (() => {
+const { layoutAnnotationRegion } = _pdfEditorModule39;
 const { createAnnotationGestures } = _pdfEditorModule43;
 const { drawingStyleRanges, loadDrawingStyles, normalizeDrawingStyle, saveDrawingStyles, styleInputProperties, toolStyleFields } = _pdfEditorModule18;
 const { createAnnotationCopies } = _pdfEditorModule44;
@@ -8927,12 +8959,36 @@ function createAnnotationTools({
         annotations = annotations.map(annotation => byId.get(annotation.id) ?? annotation);
       }
     }
-    drawAnnotationsOnCanvas(annotationOverlay, preview.bitmap.viewport, annotations, {
+    const marks = ui["preview-marks"];
+    const highlights = ui["preview-highlights"];
+    const region = annotations.length && layoutAnnotationRegion(previewStage, annotationOverlay,
+      preview.bitmap.viewport, marks, highlights);
+    marks.hidden = !region;
+    if (!region) {
+      highlights.hidden = true;
+      for (const canvas of [marks, highlights]) {
+        if (canvas.width) canvas.width = canvas.height = 0;
+      }
+      return;
+    }
+    drawAnnotationsOnCanvas(marks, region, annotations, {
       ids: hasAnnotationGroupSelection() ? annotationEditor.selectedIds : undefined,
       id: visibleHandleAnnotationId(),
       candidateId: annotationEditor.selectionHover ? annotationEditor.hoveredId : null,
-    }, undefined, ui["preview-highlights"]);
+    }, undefined, highlights);
   }
+
+  // ポインターの入力点はすべて処理し、画面の描き直しだけをまとめる。
+  let frame = null;
+  function requestAnnotationFrame() {
+    if (frame !== null || !preview.bitmap) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      drawPreviewAnnotations();
+    });
+  }
+  preview.requestAnnotationFrame = requestAnnotationFrame;
+  previewStage.addEventListener("scroll", requestAnnotationFrame);
 
   const gestures = createAnnotationGestures({
     preview, pageView, annotationOverlay, interaction, ui, workspace,
@@ -8944,7 +9000,7 @@ function createAnnotationTools({
     setAnnotationSelection,
     toggleAnnotationSelection,
     styleForNewAnnotation,
-    drawPreviewAnnotations,
+    drawPreviewAnnotations: requestAnnotationFrame,
     updatePageAnnotations,
     selectAnnotation,
     openTextEditor,
@@ -9408,7 +9464,7 @@ function clearDocument() {
   ui["preview-shadows"].replaceChildren();
   ui["preview-companions"].replaceChildren();
   ui["preview-base"].replaceChildren();
-  annotationOverlay.width = annotationOverlay.height = 0;
+  ui["preview-marks"].width = ui["preview-marks"].height = 0;
   ui["preview-highlights"].width = ui["preview-highlights"].height = 0;
   ui["preview-highlights"].hidden = true;
   tools.setPreviewTool(null);

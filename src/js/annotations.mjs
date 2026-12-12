@@ -211,7 +211,7 @@ export function drawAnnotationsOnCanvas(canvas, viewport, annotations, selection
   }
   const textScale = Math.max(defaultTextRasterScale, requestedTextScale);
   for (const annotation of annotations) {
-    if (!isHighlightAnnotation(annotation)) drawAnnotation(ctx, annotation, textScale);
+    if (!isHighlightAnnotation(annotation)) drawAnnotation(ctx, annotation, textScale, Boolean(selection));
   }
   if (selection) {
     const [a, b] = viewport.transform;
@@ -273,14 +273,22 @@ export function renderTextAnnotationImage(annotation, requestedScale = defaultTe
   if (cacheable && cached) return cached;
   const canvas = document.createElement("canvas");
   const layout = cached?.layout ?? layoutAnnotationText(canvas, annotation);
-  const { font, pad, lines, lineHeight, firstBaseline, width, height } = layout;
-  const note = annotation.kind === "note";
+  const { width, height } = layout;
   const resolution = Math.min(requestedScale, 8192 / Math.max(width, height), Math.sqrt(14_000_000 / (width * height)));
   canvas.width = Math.ceil(width * resolution);
   canvas.height = Math.ceil(height * resolution);
   // リサイズでコンテキストの設定が初期化される。
   const paint = canvas.getContext("2d");
   paint.scale(canvas.width / width, canvas.height / height);
+  paintAnnotationText(paint, annotation, layout);
+  const raster = { canvas, width, height, layout };
+  if (cacheable) textAnnotationImages.set(annotation, raster);
+  return raster;
+}
+
+function paintAnnotationText(paint, annotation, layout) {
+  const { font, pad, lines, lineHeight, firstBaseline, width, height } = layout;
+  const note = annotation.kind === "note";
   const fillOpacity = annotationFillOpacity(annotation);
   if (note && fillOpacity > 0) {
     paint.save();
@@ -299,9 +307,6 @@ export function renderTextAnnotationImage(annotation, requestedScale = defaultTe
   paint.textBaseline = "alphabetic";
   paint.fillStyle = note ? noteInkColor(annotation.color, fillOpacity) : annotation.color;
   lines.forEach((line, index) => paint.fillText(line, pad, firstBaseline + index * lineHeight));
-  const raster = { canvas, width, height, layout };
-  if (cacheable) textAnnotationImages.set(annotation, raster);
-  return raster;
 }
 
 function layoutAnnotationText(canvas, annotation) {
@@ -388,7 +393,7 @@ function drawOriginalAppearance(ctx, annotation) {
   return true;
 }
 
-function drawAnnotation(ctx, annotation, textScale) {
+function drawAnnotation(ctx, annotation, textScale, directText = false) {
   if (drawOriginalAppearance(ctx, annotation)) return;
   ctx.save();
   if (annotation.kind === "external") {
@@ -411,7 +416,7 @@ function drawAnnotation(ctx, annotation, textScale) {
     ctx.scale(1, -1);
     if (image) ctx.drawImage(image, -width / 2, -height / 2, width, height);
   } else if (isTextAnnotation(annotation.kind)) {
-    const { canvas, width, height } = renderTextAnnotationImage(annotation, textScale);
+    const { canvas, width, height, layout } = renderTextAnnotationImage(annotation, textScale);
     ctx.translate(annotation.x, annotation.y);
     ctx.rotate(annotation.rotation * Math.PI / 180);
     ctx.scale(1, -1);
@@ -434,7 +439,8 @@ function drawAnnotation(ctx, annotation, textScale) {
         ctx.restore();
       }
     }
-    ctx.drawImage(canvas, 0, 0, width, height);
+    if (directText) paintAnnotationText(ctx, annotation, layout);
+    else ctx.drawImage(canvas, 0, 0, width, height);
     if (textScale > defaultTextRasterScale) canvas.width = canvas.height = 0;
   } else if (annotation.kind === "rect") {
     const { left, bottom, width, height } = annotationBounds(annotation);
