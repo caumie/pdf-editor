@@ -86,8 +86,17 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
     link.download = latestDownload.filename;
     link.hidden = true;
     document.body.append(link);
-    link.click();
-    link.remove();
+    // 伝播先での preventDefault も確認する。保存先での完了までは取得できない。
+    let click;
+    link.addEventListener("click", event => { click = event; }, { once: true });
+    try {
+      link.click();
+      if (!click || click.defaultPrevented) {
+        throw new DOMException("ダウンロードが取り消されました。同じ設定で再試行できます。", "AbortError");
+      }
+    } finally {
+      link.remove();
+    }
   }
 
   function reset() {

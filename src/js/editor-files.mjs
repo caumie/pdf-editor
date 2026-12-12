@@ -213,7 +213,8 @@ export function createEditorFiles({
           ? duplicatePdfFormWarning(plan.pages, plan.sources) : "";
         if (duplicateWarning) showStatus(duplicateWarning);
       } catch (error) {
-        showExportError(error);
+        if (error.name === "AbortError") showStatus(error.message);
+        else showExportError(error);
       } finally {
         downloadPanel.setProgress(false);
       }

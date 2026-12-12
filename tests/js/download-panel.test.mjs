@@ -25,7 +25,10 @@ function fixture() {
   const downloads = [];
   const doc = new Control();
   doc.body = { append() {} };
-  doc.createElement = () => ({ click() { downloads.push([this.href, this.download]); }, remove() {} });
+  doc.createElement = () => Object.assign(new EventTarget(), {
+    click() { this.dispatchEvent(new Event("click")); downloads.push([this.href, this.download]); },
+    remove() {},
+  });
   globalThis.document = doc;
   const state = { pages: [{ id: "page1", sourcePdfId: 1 }, { id: "page2", sourcePdfId: 1 }], selectedIds: new Set(),
     sources: new Map([[1, { file: { name: "sample.pdf" } }]]), available: true };

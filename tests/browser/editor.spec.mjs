@@ -194,6 +194,29 @@ test("対象範囲に応じて件数・自動備考・ファイル名と出力�
   assert.deepEqual(doc.getPages().map(p => p.getWidth()), [200]);
 });
 
+test("新規生成と再利用のダウンロードが取り消されても、再試行まで離脱警告を残す", async ({ page }) => {
+  await openApp(page);
+  await input(page).setInputFiles(await documentFile("cancel.pdf"));
+  await page.locator("#rotate-pages-right").click();
+  await page.evaluate(() => {
+    let remaining = 2;
+    document.addEventListener("click", event => {
+      if (event.target.matches("a[download]") && remaining-- > 0) event.preventDefault();
+    });
+  });
+  const dirty = () => page.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await download(page).click();
+    await page.locator("#export-submit").click();
+    await expect(download(page)).toBeEnabled();
+    await expect(message(page)).toContainText("再試行");
+    expect(await dirty()).toBe(true);
+  }
+  await download(page).click();
+  await save(page);
+  expect(await dirty()).toBe(false);
+});
+
 test("部分出力後は離脱警告を維持し、全ページの結合PDF出力後に解除する", async ({ page }) => {
   const warnsOnLeave = () => page.evaluate(() =>
     !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
