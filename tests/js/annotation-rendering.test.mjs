@@ -32,7 +32,7 @@ test("外部ハイライトの透明度は、直前の自作ハイライトや�
     quads: [[ [0, 20], [20, 20], [0, 0], [20, 0] ]] };
   const external = { kind: "external", subtype: "Highlight", appearanceKey: "render-test:1", rect: [30, 0, 50, 20] };
   const viewport = { width: 100, height: 100, transform: [1, 0, 0, -1, 0, 100] };
-  setExternalAnnotationRaster(external.appearanceKey, { canvas: {}, scale: 3 });
+  setExternalAnnotationRaster(external.appearanceKey, { canvas: { width: 20, height: 20 }, scale: 3 });
   try {
     for (const separate of [false, true]) for (const annotations of [[native, external], [external, native]]) {
       const canvas = recordingCanvas(), layer = separate ? recordingCanvas() : null;
@@ -45,4 +45,25 @@ test("外部ハイライトの透明度は、直前の自作ハイライトや�
   } finally {
     releaseExternalAnnotationRasters("render-test");
   }
+});
+
+test("外部注釈の未使用分は32 MiBに収め、画面と出力の使用中は破棄しない", async () => {
+  const { retainExternalRasters, externalRasterScale } = await import("../../src/js/annotations.mjs");
+  const key = "cache:1";
+  const annotations = [{ appearanceKey: key }];
+  const screen = retainExternalRasters(annotations);
+  const exporting = retainExternalRasters(annotations);
+  const canvas = { width: 4096, height: 4096 };
+  setExternalAnnotationRaster(key, { canvas, scale: 6 });
+  screen();
+  assert.equal(externalRasterScale(key), 6);
+  exporting();
+  assert.equal(externalRasterScale(key), 0);
+  assert.equal(canvas.width, 0);
+  for (const id of [1, 2, 3]) {
+    setExternalAnnotationRaster("cache:" + id, { canvas: { width: 2048, height: 2048 }, scale: 3 });
+  }
+  assert.equal(externalRasterScale(key), 0);
+  assert.equal(externalRasterScale("cache:2"), 3);
+  releaseExternalAnnotationRasters("cache");
 });

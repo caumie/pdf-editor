@@ -1,4 +1,5 @@
 import { adjacentPreviewIndex, previewPageIndexes } from "./preview-layout.mjs";
+import { retainExternalRasters } from "./annotations.mjs";
 import { createPreviewCache } from "./preview-cache.mjs";
 import { renderPdfPreviewPages, previewPixelRatio } from "./pdf-preview.mjs";
 import { mountPreviewPages } from "./preview-view.mjs";
@@ -86,6 +87,8 @@ export function createPreviewController({
 
   function replacePreviewRender(key) {
     if (key === null) {
+      preview.releaseRasters?.();
+      preview.releaseRasters = null;
       previewCache.clear();
       previewDetail.clear();
       preview.pendingPagePosition = null;
@@ -116,7 +119,7 @@ export function createPreviewController({
       if (!model) return "blank";
       if (!previewAnnotationVersions.has(model.annotations)) previewAnnotationVersions.set(model.annotations, nextPreviewAnnotationVersion++);
       const annotationVersion = model.id === page?.id
-        ? model.annotations.filter(annotation => annotation.kind === "external").map(annotation => [annotation.id, annotation.scaleX ?? 1, annotation.scaleY ?? 1].join(":")).join(",")
+        ? model.annotations.filter(annotation => annotation.appearanceKey || annotation.kind === "external").map(annotation => [annotation.id, annotation.scaleX ?? 1, annotation.scaleY ?? 1].join(":")).join(",")
         : previewAnnotationVersions.get(model.annotations);
       return [model.id, model.addedRotation, annotationVersion].join(":");
     });
@@ -133,6 +136,8 @@ export function createPreviewController({
       if (!page || preview.centerOnRender) preview.pendingPagePosition = null;
       else if (preview.bitmap) preview.pendingPagePosition = capturePagePosition();
       previewDetail.detach();
+      preview.releaseRasters?.();
+      preview.releaseRasters = null;
       interaction.previewTouches?.reset();
       preview.bitmap = null;
       preview.stampTargets = [];
@@ -145,6 +150,7 @@ export function createPreviewController({
     }
     if (!page) { previewCache.clear(); return; }
     preview.rendering = true;
+    let release = retainExternalRasters(models.flatMap(model => model?.annotations ?? []));
     try {
       // ページ移動や倍率変更が待機中に起きる。新しい表示を古い非同期結果で上書きしない。
       const sourcePages = await Promise.all(models.map(model => model ? loadSourcePage(model) : null));
@@ -181,6 +187,9 @@ export function createPreviewController({
           goToPreview(documentHistory.pages.findIndex(page => page.id === model.id));
         });
       preview.stampTargets = pageLayers;
+      preview.releaseRasters?.();
+      preview.releaseRasters = release;
+      release = null;
       previewCache.activate(page.id, baseKey, rendered.entries, documentHistory.pages);
       previewDetail.setPages(pageLayers);
       ui["preview-sheet"].hidden = false; ui["preview-message"].hidden = true;
@@ -197,6 +206,8 @@ export function createPreviewController({
       if (version === preview.renderVersion) preview.renderKey = null;
       if (version === preview.renderVersion && error.name !== "RenderingCancelledException") {
         previewDetail.clear();
+        preview.releaseRasters?.();
+        preview.releaseRasters = null;
         preview.bitmap = null;
         updatePreviewMeta();
         refreshHighlightTextLayer();
@@ -205,6 +216,7 @@ export function createPreviewController({
         console.warn(error);
       }
     } finally {
+      release?.();
       if (version === preview.renderVersion) {
         preview.renderTask = null; preview.rendering = false;
         updateAnnotationControls(workspaceAvailable() && Boolean(activePreviewPage()));

@@ -2403,557 +2403,8 @@ function bindSettingsMenu(ui, closeDownloadMenu, onReset) {
 return { bindSettingsMenu };
 })();
 
-// src/js/pdf-text.mjs
-const _pdfEditorModule8 = (() => {
-// PDF 2.0のUTF-8テキスト文字列だけを判別する。名前やバイナリの文字列には使わない。
-const utf8 = new TextDecoder("utf-8", { fatal: true });
-
-function pdfUtf8Text(pdfLib, value) {
-  if (!(value instanceof pdfLib.PDFString || value instanceof pdfLib.PDFHexString)) return undefined;
-  const bytes = value.asBytes();
-  if (bytes[0] !== 0xef || bytes[1] !== 0xbb || bytes[2] !== 0xbf) return undefined;
-  try { return utf8.decode(bytes); } catch { return undefined; }
-}
-
-function decodePdfText(pdfLib, value) {
-  return pdfUtf8Text(pdfLib, value) ?? value?.decodeText();
-}
-
-function compatiblePdfText(pdfLib, value) {
-  const text = pdfUtf8Text(pdfLib, value);
-  return text === undefined ? undefined : pdfLib.PDFHexString.fromText(text);
-}
-
-return { decodePdfText, compatiblePdfText };
-})();
-
-// src/js/pdf-copy-graph.mjs
-const _pdfEditorModule9 = (() => {
-const { compatiblePdfText, decodePdfText } = _pdfEditorModule8;
-
-// 元PDFは保存処理中に書き換えない。ページ別ZIPでも全ページの索引を繰り返し作らない。
-function indexPdfCopySource(pdfLib, source) {
-  const { PDFArray, PDFDict, PDFName, PDFRef } = pdfLib;
-  const name = PDFName.of;
-  const read = value => source.context.lookup(value);
-  const dict = value => { const object = read(value); return object instanceof PDFDict ? object : null; };
-  const array = value => { const object = read(value); return object instanceof PDFArray ? object : null; };
-  const textLabel = value => value instanceof PDFName || value instanceof pdfLib.PDFString || value instanceof pdfLib.PDFHexString
-    ? decodePdfText(pdfLib, value) : undefined;
-  const pages = source.getPages();
-  const pageRefs = new Map(), byPageNode = new Map();
-  const annotations = [];
-  const blocked = new Set([source.context.trailerInfo.Root]);
-  for (const [index, page] of pages.entries()) {
-    pageRefs.set(page.ref, index);
-    byPageNode.set(page.node, page.ref);
-    const stored = page.node.get(name("Annots"));
-    const list = array(stored);
-    for (const ref of list?.asArray() ?? []) if (ref instanceof PDFRef) pageRefs.set(ref, index);
-    annotations.push({ stored, list });
-  }
-  for (const [ref, object] of source.context.enumerateIndirectObjects()) {
-    if (object instanceof PDFDict && read(object.get(name("Type"))) === name("Pages")) blocked.add(ref);
-  }
-  const named = new Map();
-  const namesRoot = dict(source.catalog.get(name("Names")));
-  const pending = [namesRoot?.get(name("Dests"))];
-  const visited = new Set();
-  while (pending.length) {
-    const node = dict(pending.pop());
-    if (!node || visited.has(node)) continue;
-    visited.add(node);
-    const pairs = array(node.get(name("Names")));
-    for (let index = 0; index + 1 < (pairs?.size() ?? 0); index += 2) {
-      const label = textLabel(read(pairs.get(index)));
-      if (label !== undefined) named.set(label, pairs.get(index + 1));
-    }
-    pending.push(...(array(node.get(name("Kids")))?.asArray() ?? []));
-  }
-  const oldNames = dict(source.catalog.get(name("Dests")));
-  for (const [label, value] of oldNames?.entries() ?? []) named.set(label.decodeText(), value);
-  return { pages, pageRefs, byPageNode, annotations, blocked, named, read, dict, array, textLabel };
-}
-
-// 入力文書を変更せず、書き出すページだけを参照できるコピー用のビューを作る。
-function createPdfCopyGraph(pdfLib, source, indices, index = indexPdfCopySource(pdfLib, source)) {
-  const { PDFArray, PDFDict, PDFName, PDFNumber, PDFRef, PDFNull, PDFStream } = pdfLib;
-  const name = PDFName.of;
-  const { pages, pageRefs, byPageNode, annotations, blocked, named, read, dict, array, textLabel } = index;
-  const selected = new Set(indices);
-  const excluded = ref => blocked.has(ref) || (pageRefs.has(ref) && !selected.has(pageRefs.get(ref)));
-  const overrides = new Map();
-  const setOverride = (ref, value) => { if (ref instanceof PDFRef) overrides.set(ref, value); };
-  function destination(value, seen = new Set()) {
-    const object = read(value);
-    if (!object || seen.has(object)) return null;
-    seen.add(object);
-    if (object instanceof PDFArray) {
-      let target = object.get(0);
-      if (target instanceof PDFNumber) target = pages[target.asNumber()]?.ref;
-      if (!(target instanceof PDFRef)) target = byPageNode.get(read(target));
-      if (!selected.has(pageRefs.get(target)) || pages[pageRefs.get(target)]?.ref !== target) return null;
-      const copy = object.clone(); copy.set(0, target); return copy;
-    }
-    if (object instanceof PDFDict) return destination(object.get(name("D")), seen);
-    const label = textLabel(object);
-    return label !== undefined && named.has(label) ? destination(named.get(label), seen) : null;
-  }
-
-  function action(value) {
-    const object = dict(value);
-    // 出力に残す動作は同一PDF内のページ移動だけ。外部リンクやNext連鎖も引き継がない。
-    if (!object || read(object.get(name("S"))) !== name("GoTo")) return null;
-    const target = destination(object.get(name("D")));
-    return target ? source.context.obj({ S: "GoTo", D: target }) : null;
-  }
-
-  function cleanActions(object) {
-    const copy = object.clone();
-    if (object.has(name("Dest"))) {
-      const target = destination(object.get(name("Dest")));
-      if (target) copy.set(name("Dest"), target); else copy.delete(name("Dest"));
-    }
-    if (object.has(name("A"))) {
-      const value = action(object.get(name("A")));
-      if (value) copy.set(name("A"), value); else copy.delete(name("A"));
-    }
-    copy.delete(name("AA"));
-    return copy;
-  }
-
-  function hasLinkAppearance(object) {
-    const ap = dict(object.get(name("AP")));
-    const normal = read(ap?.get(name("N")));
-    if (normal instanceof PDFStream || (normal instanceof PDFDict && read(normal.get(read(object.get(name("AS"))))) instanceof PDFStream)) return true;
-    const bs = dict(object.get(name("BS")));
-    const border = array(object.get(name("Border")));
-    const width = read(bs?.get(name("W")) ?? (border?.size() >= 3 ? border.get(2) : undefined));
-    return width instanceof PDFNumber && width.asNumber() > 0;
-  }
-
-  for (const pageIndex of selected) {
-    const page = pages[pageIndex];
-    const { stored, list } = annotations[pageIndex];
-    const refs = list?.asArray() ?? [];
-    if (stored && !list && read(stored) !== PDFNull) {
-      throw new Error(`元PDFの ${pageIndex + 1} ページ目の注釈一覧を読み取れません。このページを除くと保存できます。`);
-    }
-    const kept = [];
-    for (const ref of refs) {
-      const object = dict(ref);
-      if (!object) continue;
-      const copy = cleanActions(object);
-      // 行き先を失ったリンクでも、明示的な外観・枠線は動作なしで残す。
-      if (read(object.get(name("Subtype"))) === name("Link")
-          && (object.has(name("Dest")) || object.has(name("A")))
-          && !copy.has(name("Dest")) && !copy.has(name("A")) && !hasLinkAppearance(object)) {
-        setOverride(ref, PDFNull); continue;
-      }
-      for (const key of ["Contents", "T", "Subj", "NM", "RC"]) {
-        const text = compatiblePdfText(pdfLib, read(copy.get(name(key))));
-        if (text) copy.set(name(key), text);
-      }
-      copy.delete(name("StructParent"));
-      copy.set(name("P"), page.ref);
-      setOverride(ref, copy);
-      kept.push(ref instanceof PDFRef ? ref : copy);
-    }
-    const copy = cleanActions(page.node);
-    if (list) copy.set(name("Annots"), source.context.obj(kept));
-    else copy.delete(name("Annots"));
-    // 記事スレッドは書き出さないため、ページ側にも不完全なビーズの連鎖を残さない。
-    copy.delete(name("B"));
-    copy.delete(name("StructParents"));
-    if (read(copy.get(name("Tabs"))) === name("S")) copy.delete(name("Tabs"));
-    setOverride(page.ref, copy);
-  }
-  // 除外ページのWidgetをNullへ置換するだけでは、Fields/Kidsに無効な項目が残る。
-  // 値やAPは作り直さず、出力に残るフィールドの枝だけをコピーする。
-  const form = dict(source.catalog.get(name("AcroForm")))?.clone();
-  const retainedFields = new Set();
-  const fieldResults = new Map();
-  function field(ref, ancestors = new Set()) {
-    const original = dict(ref);
-    if (!original || ancestors.has(original)) return null;
-    if (fieldResults.has(original)) return fieldResults.get(original);
-    if (overrides.get(ref) === PDFNull || (!overrides.has(ref) && excluded(ref))) return null;
-    const children = array(original.get(name("Kids")));
-    const lineage = new Set(ancestors); lineage.add(original);
-    const kept = children?.asArray().map(child => field(child, lineage)).filter(Boolean);
-    if (children?.size() && !kept.length) { fieldResults.set(original, null); return null; }
-    const copy = overrides.get(ref) ?? original.clone();
-    if (children) copy.set(name("Kids"), source.context.obj(kept));
-    setOverride(ref, copy);
-    const result = ref instanceof PDFRef ? ref : copy;
-    retainedFields.add(ref); fieldResults.set(original, result);
-    return result;
-  }
-  if (form) {
-    const fields = array(form.get(name("Fields")));
-    if (fields) form.set(name("Fields"), source.context.obj(fields.asArray().map(ref => field(ref)).filter(Boolean)));
-    const calculationOrder = array(form.get(name("CO")));
-    if (calculationOrder) form.set(name("CO"), source.context.obj(calculationOrder.asArray().filter(ref => retainedFields.has(ref))));
-  }
-  // 除外ページとページツリー等は必要になったときだけ遮断し、全ページを再走査しない。
-  const context = Object.create(source.context);
-  context.lookup = (ref, ...types) => overrides.has(ref) ? overrides.get(ref)
-    : excluded(ref) ? PDFNull : source.context.lookup(ref, ...types);
-  return { source, context, read, dict, array, destination, action, named, form };
-}
-
-// PDF-libは未参照オブジェクトも保存するため、最後に到達可能なデータだけを残す。
-function prunePdfObjects(pdfLib, output) {
-  const pending = Object.values(output.context.trailerInfo).filter(Boolean);
-  const refs = new Set();
-  const objects = new Set();
-  while (pending.length) {
-    const object = pending.pop();
-    if (object instanceof pdfLib.PDFRef) {
-      const id = object.toString();
-      if (refs.has(id)) continue;
-      refs.add(id); pending.push(output.context.lookup(object)); continue;
-    }
-    if (!object || objects.has(object)) continue;
-    objects.add(object);
-    if (object instanceof pdfLib.PDFStream) pending.push(object.dict);
-    else if (object instanceof pdfLib.PDFDict) pending.push(...object.values());
-    else if (object instanceof pdfLib.PDFArray) pending.push(...object.asArray());
-  }
-  for (const [ref] of output.context.enumerateIndirectObjects()) if (!refs.has(ref.toString())) output.context.delete(ref);
-}
-
-return { indexPdfCopySource, createPdfCopyGraph, prunePdfObjects };
-})();
-
-// src/js/pdf-feature-policy.mjs
-const _pdfEditorModule10 = (() => {
-const { decodePdfText } = _pdfEditorModule8;
-
-// 非対応機能は通知し、表示の再生成やフォームの修復は行わない。
-function createPdfFeaturePolicy(pdfLib) {
-  const { PDFArray, PDFDict, PDFName, PDFStream } = pdfLib;
-  const name = PDFName.of;
-  const dynamicAnnotations = new Set(["Widget", "Screen", "RichMedia", "Movie", "Sound", "3D", "FileAttachment"]);
-  const actionTypes = new Set(["GoTo", "GoToR", "GoToE", "Launch", "Thread", "URI", "Sound", "Movie", "Hide", "Named", "SubmitForm", "ResetForm", "ImportData", "JavaScript", "SetOCGState", "Rendition", "Trans", "GoTo3DView", "RichMediaExecute"]);
-  const value = (dict, key) => dict.context.lookup(dict.get(name(key)));
-  const label = (dict, key) => value(dict, key) instanceof PDFName ? value(dict, key).decodeText() : undefined;
-  function visit(doc, callback) {
-    const pending = [doc.catalog, ...doc.context.enumerateIndirectObjects().map(([, object]) => object)];
-    const seen = new Set();
-    while (pending.length) {
-      const object = doc.context.lookup(pending.pop());
-      if (!object || seen.has(object)) continue;
-      seen.add(object);
-      if (object instanceof PDFStream) pending.push(object.dict);
-      else if (object instanceof PDFDict) { callback(object); pending.push(...object.values()); }
-      else if (object instanceof PDFArray) pending.push(...object.asArray());
-    }
-  }
-  function isDynamicAnnotation(dict) {
-    return dynamicAnnotations.has(label(dict, "Subtype"));
-  }
-  function inspect(doc) {
-    const features = new Set();
-    const form = value(doc.catalog, "AcroForm");
-    const fields = form instanceof PDFDict ? value(form, "Fields") : null;
-    if (form instanceof PDFDict && ((fields instanceof PDFArray && fields.size()) || form.has(name("XFA")))) {
-      features.add("フォーム");
-      if (form.has(name("XFA"))) features.add("XFAフォーム");
-    }
-    const names = value(doc.catalog, "Names");
-    if (names instanceof PDFDict && names.has(name("JavaScript"))) features.add("スクリプト");
-    if (names instanceof PDFDict && names.has(name("EmbeddedFiles"))) features.add("添付ファイル");
-    if (doc.catalog.has(name("OpenAction"))) features.add("自動動作");
-    if (doc.catalog.has(name("Threads"))) features.add("記事スレッド");
-    if (value(doc.catalog, "StructTreeRoot") instanceof PDFDict
-        || value(doc.catalog, "MarkInfo")?.get?.(name("Marked")) === pdfLib.PDFBool.True) features.add("読み上げ用タグ");
-    visit(doc, dict => {
-      const subtype = label(dict, "Subtype"), type = label(dict, "Type"), action = label(dict, "S");
-      if (action === "JavaScript") features.add("スクリプト");
-      else if (action !== "GoTo" && (actionTypes.has(action) || type === "Action")) features.add("外部リンク・その他の動作");
-      if (label(dict, "FT") === "Sig" || type === "Sig") features.add("電子署名");
-      if (type === "Filespec" && dict.has(name("EF"))) features.add("添付ファイル");
-      if (subtype === "Widget") features.add("フォーム");
-      else if (dynamicAnnotations.has(subtype)) features.add(subtype === "FileAttachment" ? "添付ファイル" : "埋め込みメディア・3D");
-      if ((type === "Page" || type === "Annot" || dict === doc.catalog) && dict.has(name("AA"))) features.add("自動動作");
-      const mainAction = value(dict, "A");
-      if ((type === "Annot" || dict.has(name("Rect"))) && mainAction instanceof PDFDict && label(mainAction, "S") !== "GoTo") features.add("外部リンク・その他の動作");
-      if (type === "Page" && ["Trans", "Dur", "PresSteps"].some(key => dict.has(name(key)))) features.add("ページの自動切替・演出");
-      if (type === "Page" && dict.has(name("B"))) features.add("記事スレッド");
-    });
-    return [...features].sort();
-  }
-  function removeActiveContent(doc) {
-    for (const key of ["OpenAction", "AA", "AF", "Collection", "Perms", "Requirements"]) doc.catalog.delete(name(key));
-    const form = value(doc.catalog, "AcroForm");
-    if (form instanceof PDFDict) form.delete(name("XFA")); // XML内の動作を解析・修復しない。
-    const names = value(doc.catalog, "Names");
-    if (names instanceof PDFDict) {
-      names.delete(name("JavaScript")); names.delete(name("EmbeddedFiles"));
-    }
-    // A/AA等を無差別に消すと同名のフォント資源まで壊すため、意味を持つ辞書だけを対象にする。
-    visit(doc, dict => {
-      const type = label(dict, "Type"), subtype = label(dict, "Subtype"), action = label(dict, "S");
-      if (type === "Action" || actionTypes.has(action)) {
-        if (action === "GoTo") {
-          for (const key of dict.keys()) if (!["S", "D"].includes(key.decodeText())) dict.delete(key);
-        } else for (const key of dict.keys()) dict.delete(key);
-      }
-      if (type === "Page") for (const key of ["AA", "AF", "Trans", "Dur", "PresSteps"]) dict.delete(name(key));
-      if (type === "Annot" || (subtype && dict.has(name("Rect")))) {
-        for (const key of ["AA", "PA", "AF", "FS", "RichMediaContent", "RichMediaSettings", "Movie", "Sound", "3DD", "3DA", "3DV"]) dict.delete(name(key));
-      }
-      if (["Tx", "Btn", "Ch", "Sig"].includes(label(dict, "FT"))) dict.delete(name("AA"));
-      if (type === "Filespec") for (const key of ["EF", "RF"]) dict.delete(name(key));
-    });
-  }
-  function formFieldPages(doc) {
-    const dictionary = ref => { const obj = doc.context.lookup(ref); return obj instanceof PDFDict ? obj : null; };
-    const form = dictionary(doc.catalog.get(name("AcroForm")));
-    const fields = form && value(form, "Fields");
-    const result = new Map();
-    if (!(fields instanceof PDFArray) || !fields.size()) return result;
-    const widgets = new Map(), pageRefs = new Map();
-    for (const [index, page] of doc.getPages().entries()) {
-      pageRefs.set(page.ref, index);
-      const annotations = value(page.node, "Annots");
-      if (!(annotations instanceof PDFArray)) continue;
-      for (const ref of annotations.asArray()) {
-        const item = dictionary(ref);
-        if (item && label(item, "Subtype") === "Widget") widgets.set(item, index);
-      }
-    }
-    const seen = new Set();
-    const pending = fields.asArray().map(ref => [ref, ""]);
-    while (pending.length) {
-      const [ref, parentName] = pending.pop();
-      const item = dictionary(ref);
-      if (!item || seen.has(item)) continue;
-      seen.add(item);
-      const part = value(item, "T");
-      const ownName = part instanceof pdfLib.PDFString || part instanceof pdfLib.PDFHexString ? decodePdfText(pdfLib, part) : "";
-      const fullName = ownName ? [parentName, ownName].filter(Boolean).join(".") : parentName;
-      const children = value(item, "Kids");
-      if (children instanceof PDFArray && children.size()) {
-        for (const child of children.asArray()) pending.push([child, fullName]);
-      } else if (fullName && result.get(fullName) !== null) {
-        const pageIndex = widgets.get(item) ?? pageRefs.get(item.get(name("P")));
-        if (pageIndex === undefined) {
-          // ページにひも付かない欄は、ページを抜き出してもフォーム辞書に残る。
-          result.set(fullName, null);
-        } else {
-          const indices = result.get(fullName) ?? new Set();
-          indices.add(pageIndex);
-          result.set(fullName, indices);
-        }
-      }
-    }
-    return result;
-  }
-  return { inspect, formFieldPages, isDynamicAnnotation, removeActiveContent };
-}
-
-function unsupportedPdfWarning(fileName, features) {
-  if (!features.length) return "";
-  const lines = [fileName + "：" + features.join("、") + " は非対応です。"];
-  if (features.includes("読み上げ用タグ")) lines.push("PDF保存時、読み上げ順や見出し等を記録したタグは引き継がれません。");
-  if (features.some(feature => feature !== "読み上げ用タグ")) {
-    lines.push("フォーム等の表示データは再生成・修復せず引き継ぎます。PDF保存時にスクリプト・外部動作・メディアの再生用データ・記事スレッド等を除去します。出力後の表示・動作をご確認ください。");
-  }
-  return lines.join("\n");
-}
-
-// 実際に一覧または出力対象にあるページだけを調べる。履歴にしかないPDFは参照しない。
-function duplicatePdfFormWarning(pages, sources, addedSourceIds) {
-  if (sources.size < 2) return "";
-  const bySource = new Map();
-  for (const page of pages) {
-    if (!bySource.has(page.sourcePdfId)) bySource.set(page.sourcePdfId, new Set());
-    bySource.get(page.sourcePdfId).add(page.sourceIndex);
-  }
-  const matches = new Map();
-  for (const [id, indices] of bySource) {
-    for (const [field, fieldPages] of sources.get(id)?.formFieldPages ?? []) {
-      if (fieldPages && ![...fieldPages].some(index => indices.has(index))) continue;
-      if (!matches.has(field)) matches.set(field, []);
-      matches.get(field).push(id);
-    }
-  }
-  const duplicates = [...matches].filter(([, ids]) => ids.length > 1
-    && (!addedSourceIds || ids.some(id => addedSourceIds.has(id))));
-  if (!duplicates.length) return "";
-  const lines = duplicates.slice(0, 10).map(([field, ids]) =>
-    "「" + field + "」：" + ids.map(id => sources.get(id).file.name).join("、"));
-  if (duplicates.length > 10) lines.push("ほか " + (duplicates.length - 10) + " 件");
-  return "別々のPDFに同名のフォーム欄があります。結合すると、閲覧・集計ツールによって値を区別できないことがあります。必要なら別々に保存してください。\n"
-    + lines.join("\n");
-}
-
-// 選択ページに残るフォーム辞書を引き継ぐ。名前・資源・表示の再生成は行わない。
-function copyPdfFormData(pdfLib, output, graphs) {
-  const name = pdfLib.PDFName.of;
-  let target;
-  for (const graph of graphs) {
-    const form = graph.form;
-    if (!form) continue;
-    const copied = graph.copier.copy(form);
-    const fields = target && output.context.lookup(target.get(name("Fields")));
-    const incoming = output.context.lookup(copied.get(name("Fields")));
-    if (!target || ((!(fields instanceof pdfLib.PDFArray) || !fields.size())
-        && incoming instanceof pdfLib.PDFArray && incoming.size())) {
-      // 欄のないPDFの既定フォント等で、実際に残るフォームの設定を上書きしない。
-      target = copied;
-      output.catalog.set(name("AcroForm"), target);
-    } else if (fields instanceof pdfLib.PDFArray && incoming instanceof pdfLib.PDFArray) {
-      for (const ref of incoming.asArray()) fields.push(ref);
-    }
-  }
-}
-
-return { createPdfFeaturePolicy, unsupportedPdfWarning, duplicatePdfFormWarning, copyPdfFormData };
-})();
-
-// src/js/pdf-navigation.mjs
-const _pdfEditorModule11 = (() => {
-const { compatiblePdfText } = _pdfEditorModule8;
-
-// リンクはコピー用ビューで解決し、名前付き移動先としおりは出力文書用に構築し直す。
-function mergePdfNavigation(pdfLib, output, graphs) {
-  const name = pdfLib.PDFName.of;
-  const destinations = new Map();
-  for (const graph of graphs) {
-    for (const [label, value] of graph.named) {
-      const destination = graph.destination(value);
-      if (!destination) continue;
-      let unique = label, suffix = 2;
-      while (destinations.has(unique)) unique = label + "_" + suffix++;
-      destinations.set(unique, graph.copier.copy(destination));
-    }
-  }
-  if (destinations.size) {
-    const pairs = output.context.obj([]);
-    for (const label of [...destinations.keys()].sort()) {
-      pairs.push(pdfLib.PDFHexString.fromText(label)); pairs.push(destinations.get(label));
-    }
-    output.catalog.set(name("Names"), output.context.obj({ Dests: { Names: pairs } }));
-  }
-
-  const top = [];
-  for (const graph of graphs) {
-    const root = graph.dict(graph.source.catalog.get(name("Outlines")));
-    const visited = new Set();
-    function siblings(first, depth = 0) {
-      if (depth > 128) throw new Error("しおりの階層が深すぎるため保存できません。");
-      const entries = [];
-      let ref = first;
-      while (ref) {
-        const original = graph.dict(ref);
-        if (!original || visited.has(original)) break;
-        visited.add(original);
-        const children = siblings(original.get(name("First")), depth + 1);
-        const destination = original.has(name("Dest")) ? graph.destination(original.get(name("Dest"))) : null;
-        const action = original.has(name("A")) ? graph.action(original.get(name("A"))) : null;
-        const hasTarget = original.has(name("Dest")) || original.has(name("A"));
-        if (children.length || destination || action || !hasTarget) {
-          const value = output.context.obj({});
-          const title = original.get(name("Title"));
-          if (title) value.set(name("Title"), compatiblePdfText(pdfLib, graph.read(title)) ?? graph.copier.copy(title));
-          for (const key of ["C", "F"]) if (original.has(name(key))) value.set(name(key), graph.copier.copy(original.get(name(key))));
-          if (destination) value.set(name("Dest"), graph.copier.copy(destination));
-          if (action) value.set(name("A"), graph.copier.copy(action));
-          const collapsed = (graph.read(original.get(name("Count")))?.asNumber?.() ?? 0) < 0;
-          entries.push({ ref: output.context.register(value), value, children, collapsed });
-        }
-        ref = original.get(name("Next"));
-      }
-      return entries;
-    }
-    if (root) top.push(...siblings(root.get(name("First"))));
-  }
-  if (!top.length) return;
-  const root = output.context.obj({ Type: "Outlines" });
-  const rootRef = output.context.register(root);
-  function connect(entries, parent, parentRef) {
-    parent.set(name("First"), entries[0].ref); parent.set(name("Last"), entries.at(-1).ref);
-    let visible = 0;
-    for (const [index, entry] of entries.entries()) {
-      entry.value.set(name("Parent"), parentRef);
-      if (index) entry.value.set(name("Prev"), entries[index - 1].ref);
-      if (index + 1 < entries.length) entry.value.set(name("Next"), entries[index + 1].ref);
-      let childCount = 0;
-      if (entry.children.length) {
-        childCount = connect(entry.children, entry.value, entry.ref);
-        entry.value.set(name("Count"), pdfLib.PDFNumber.of(entry.collapsed ? -childCount : childCount));
-      }
-      visible += 1 + (entry.collapsed ? 0 : childCount);
-    }
-    return visible;
-  }
-  root.set(name("Count"), pdfLib.PDFNumber.of(connect(top, root, rootRef)));
-  output.catalog.set(name("Outlines"), rootRef);
-}
-
-return { mergePdfNavigation };
-})();
-
-// src/js/pdf-annotation-links.mjs
-const _pdfEditorModule12 = (() => {
-// 親注釈に追随するポップアップ・返信も、推移的に削除する。
-// 注釈配列からの削除に限定し、本文や共有リソースには触れない。
-function removePdfAnnotationsAndReplies(pdfLib, page, removed) {
-  const refs = page.node.Annots();
-  if (!refs || !removed.size) return;
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const ref of refs.asArray()) {
-      const dict = page.doc.context.lookup(ref, pdfLib.PDFDict);
-      const parent = dict.get(pdfLib.PDFName.of("Parent")) ?? dict.get(pdfLib.PDFName.of("IRT"));
-      if (!removed.has(ref.toString()) && parent && removed.has(parent.toString())) {
-        removed.add(ref.toString());
-        changed = true;
-      }
-    }
-  }
-  for (let index = refs.size() - 1; index >= 0; index--) {
-    if (removed.has(refs.get(index).toString())) refs.remove(index);
-  }
-}
-
-return { removePdfAnnotationsAndReplies };
-})();
-
-// src/js/annotation-locks.mjs
-const _pdfEditorModule13 = (() => {
-// 個別ロックは誤操作防止として統一する。非表示・レイヤーの指定とは分離する。
-const annotationLockMask = 64 | 128 | 512;
-
-function annotationIsLocked(flags) {
-  return Boolean(flags & annotationLockMask);
-}
-
-function annotationOutputFlags(annotation, original = 4) {
-  const flags = (annotation.pdfFlags ?? original) & ~annotationLockMask;
-  return annotation.locked ? flags | 128 | 512 : flags;
-}
-
-function annotationSelectionLock(annotations) {
-  const count = annotations.filter(annotation => annotation.locked).length;
-  return { any: count > 0, all: annotations.length > 0 && count === annotations.length,
-    mixed: count > 0 && count < annotations.length, count };
-}
-
-function setAnnotationsLocked(annotations, ids, locked) {
-  return annotations.map(annotation => ids.has(annotation.id) && Boolean(annotation.locked) !== locked
-    ? { ...annotation, locked } : annotation);
-}
-
-return { annotationLockMask, annotationIsLocked, annotationOutputFlags, annotationSelectionLock, setAnnotationsLocked };
-})();
-
 // src/js/image-import.mjs
-const _pdfEditorModule14 = (() => {
+const _pdfEditorModule8 = (() => {
 function imageFormatForType(type) {
   if (["image/jpeg", "image/jpg", "image/pjpeg", "public.jpeg"].includes(type)) return "JPEG";
   if (["image/png", "image/x-png", "public.png"].includes(type)) return "PNG";
@@ -3153,8 +2604,8 @@ return { imageFormatForType, sourceImageFormat, readImageDpi, createImagePdf };
 })();
 
 // src/js/image-stamp.mjs
-const _pdfEditorModule15 = (() => {
-const { readImageDpi } = _pdfEditorModule14;
+const _pdfEditorModule9 = (() => {
+const { readImageDpi } = _pdfEditorModule8;
 
 const stampBitmaps = new WeakMap();
 const stampDpi = new WeakMap();
@@ -3215,7 +2666,7 @@ return { stampBitmap, prepareStampBitmap, loadStampImage, placeImageStamp };
 })();
 
 // src/js/annotation-state.mjs
-const _pdfEditorModule16 = (() => {
+const _pdfEditorModule10 = (() => {
 // 画面内の識別子・表示キャッシュを除き、読み込み時と現在の保存内容を比較する。
 // キー順やオブジェクトの作り直しでは変更扱いにせず、配列の座標順は保つ。
 function annotationSavedState(annotation) {
@@ -3246,18 +2697,61 @@ return { annotationSavedState, annotationAppearanceState, currentOriginalAppeara
 })();
 
 // src/js/annotations.mjs
-const _pdfEditorModule17 = (() => {
-const { stampBitmap } = _pdfEditorModule15;
-const { currentOriginalAppearance } = _pdfEditorModule16;
+const _pdfEditorModule11 = (() => {
+const { stampBitmap } = _pdfEditorModule9;
+const { currentOriginalAppearance } = _pdfEditorModule10;
 
 const textAnnotationImages = new WeakMap();
 const defaultTextRasterScale = 3;
 const externalAnnotationRasters = new Map();
+const rasterUsers = new Map();
+const unusedRasterLimit = 32 * 1024 * 1024;
+
+// 画面・サムネイル・画像出力が同じ外観を同時に使う。最後の利用者が離れてから破棄する。
+function retainExternalRasters(annotations) {
+  const keys = new Set(annotations.map(annotation => annotation.appearanceKey).filter(Boolean));
+  for (const key of keys) {
+    rasterUsers.set(key, (rasterUsers.get(key) ?? 0) + 1);
+    const raster = externalAnnotationRasters.get(key);
+    if (raster) {
+      externalAnnotationRasters.delete(key);
+      externalAnnotationRasters.set(key, raster);
+    }
+  }
+  return () => {
+    if (!keys.size) return;
+    for (const key of keys) {
+      const remaining = rasterUsers.get(key) - 1;
+      if (remaining) rasterUsers.set(key, remaining);
+      else rasterUsers.delete(key);
+    }
+    keys.clear();
+    trimExternalRasters();
+  };
+}
+
+function trimExternalRasters() {
+  let bytes = 0;
+  for (const [key, { canvas }] of [...externalAnnotationRasters].reverse()) {
+    if (rasterUsers.has(key)) continue;
+    const size = canvas.width * canvas.height * 4;
+    if (bytes + size <= unusedRasterLimit) bytes += size;
+    else {
+      externalAnnotationRasters.delete(key);
+      canvas.width = canvas.height = 0;
+    }
+  }
+}
+
+function externalRasterScale(key) {
+  return externalAnnotationRasters.get(key)?.scale ?? 0;
+}
 
 function setExternalAnnotationRaster(key, raster) {
   const previous = externalAnnotationRasters.get(key);
   if (previous && previous !== raster) previous.canvas.width = previous.canvas.height = 0;
   externalAnnotationRasters.set(key, raster);
+  if (!rasterUsers.has(key)) trimExternalRasters();
 }
 
 function releaseExternalAnnotationRasters(sourceId) {
@@ -3762,7 +3256,556 @@ function noteInkColor(hex, fillOpacity) {
   return 1 - fillOpacity * (1 - luminance) >= 0.53 ? "#242234" : "#ffffff";
 }
 
-return { setExternalAnnotationRaster, releaseExternalAnnotationRasters, lineArrowPoints, isTextAnnotation, textBoxPointToPdf, annotationBounds, annotationHandles, resizeExternalAnnotation, translateAnnotation, opacityFromTransparency, annotationFillOpacity, drawAnnotationsOnCanvas, renderTextAnnotationImage, colorChannels, textAnnotationPadding, noteInkColor };
+return { retainExternalRasters, externalRasterScale, setExternalAnnotationRaster, releaseExternalAnnotationRasters, lineArrowPoints, isTextAnnotation, textBoxPointToPdf, annotationBounds, annotationHandles, resizeExternalAnnotation, translateAnnotation, opacityFromTransparency, annotationFillOpacity, drawAnnotationsOnCanvas, renderTextAnnotationImage, colorChannels, textAnnotationPadding, noteInkColor };
+})();
+
+// src/js/pdf-text.mjs
+const _pdfEditorModule12 = (() => {
+// PDF 2.0のUTF-8テキスト文字列だけを判別する。名前やバイナリの文字列には使わない。
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+function pdfUtf8Text(pdfLib, value) {
+  if (!(value instanceof pdfLib.PDFString || value instanceof pdfLib.PDFHexString)) return undefined;
+  const bytes = value.asBytes();
+  if (bytes[0] !== 0xef || bytes[1] !== 0xbb || bytes[2] !== 0xbf) return undefined;
+  try { return utf8.decode(bytes); } catch { return undefined; }
+}
+
+function decodePdfText(pdfLib, value) {
+  return pdfUtf8Text(pdfLib, value) ?? value?.decodeText();
+}
+
+function compatiblePdfText(pdfLib, value) {
+  const text = pdfUtf8Text(pdfLib, value);
+  return text === undefined ? undefined : pdfLib.PDFHexString.fromText(text);
+}
+
+return { decodePdfText, compatiblePdfText };
+})();
+
+// src/js/pdf-copy-graph.mjs
+const _pdfEditorModule13 = (() => {
+const { compatiblePdfText, decodePdfText } = _pdfEditorModule12;
+
+// 元PDFは保存処理中に書き換えない。ページ別ZIPでも全ページの索引を繰り返し作らない。
+function indexPdfCopySource(pdfLib, source) {
+  const { PDFArray, PDFDict, PDFName, PDFRef } = pdfLib;
+  const name = PDFName.of;
+  const read = value => source.context.lookup(value);
+  const dict = value => { const object = read(value); return object instanceof PDFDict ? object : null; };
+  const array = value => { const object = read(value); return object instanceof PDFArray ? object : null; };
+  const textLabel = value => value instanceof PDFName || value instanceof pdfLib.PDFString || value instanceof pdfLib.PDFHexString
+    ? decodePdfText(pdfLib, value) : undefined;
+  const pages = source.getPages();
+  const pageRefs = new Map(), byPageNode = new Map();
+  const annotations = [];
+  const blocked = new Set([source.context.trailerInfo.Root]);
+  for (const [index, page] of pages.entries()) {
+    pageRefs.set(page.ref, index);
+    byPageNode.set(page.node, page.ref);
+    const stored = page.node.get(name("Annots"));
+    const list = array(stored);
+    for (const ref of list?.asArray() ?? []) if (ref instanceof PDFRef) pageRefs.set(ref, index);
+    annotations.push({ stored, list });
+  }
+  for (const [ref, object] of source.context.enumerateIndirectObjects()) {
+    if (object instanceof PDFDict && read(object.get(name("Type"))) === name("Pages")) blocked.add(ref);
+  }
+  const named = new Map();
+  const namesRoot = dict(source.catalog.get(name("Names")));
+  const pending = [namesRoot?.get(name("Dests"))];
+  const visited = new Set();
+  while (pending.length) {
+    const node = dict(pending.pop());
+    if (!node || visited.has(node)) continue;
+    visited.add(node);
+    const pairs = array(node.get(name("Names")));
+    for (let index = 0; index + 1 < (pairs?.size() ?? 0); index += 2) {
+      const label = textLabel(read(pairs.get(index)));
+      if (label !== undefined) named.set(label, pairs.get(index + 1));
+    }
+    pending.push(...(array(node.get(name("Kids")))?.asArray() ?? []));
+  }
+  const oldNames = dict(source.catalog.get(name("Dests")));
+  for (const [label, value] of oldNames?.entries() ?? []) named.set(label.decodeText(), value);
+  return { pages, pageRefs, byPageNode, annotations, blocked, named, read, dict, array, textLabel };
+}
+
+// 入力文書を変更せず、書き出すページだけを参照できるコピー用のビューを作る。
+function createPdfCopyGraph(pdfLib, source, indices, index = indexPdfCopySource(pdfLib, source)) {
+  const { PDFArray, PDFDict, PDFName, PDFNumber, PDFRef, PDFNull, PDFStream } = pdfLib;
+  const name = PDFName.of;
+  const { pages, pageRefs, byPageNode, annotations, blocked, named, read, dict, array, textLabel } = index;
+  const selected = new Set(indices);
+  const excluded = ref => blocked.has(ref) || (pageRefs.has(ref) && !selected.has(pageRefs.get(ref)));
+  const overrides = new Map();
+  const setOverride = (ref, value) => { if (ref instanceof PDFRef) overrides.set(ref, value); };
+  function destination(value, seen = new Set()) {
+    const object = read(value);
+    if (!object || seen.has(object)) return null;
+    seen.add(object);
+    if (object instanceof PDFArray) {
+      let target = object.get(0);
+      if (target instanceof PDFNumber) target = pages[target.asNumber()]?.ref;
+      if (!(target instanceof PDFRef)) target = byPageNode.get(read(target));
+      if (!selected.has(pageRefs.get(target)) || pages[pageRefs.get(target)]?.ref !== target) return null;
+      const copy = object.clone(); copy.set(0, target); return copy;
+    }
+    if (object instanceof PDFDict) return destination(object.get(name("D")), seen);
+    const label = textLabel(object);
+    return label !== undefined && named.has(label) ? destination(named.get(label), seen) : null;
+  }
+
+  function action(value) {
+    const object = dict(value);
+    // 出力に残す動作は同一PDF内のページ移動だけ。外部リンクやNext連鎖も引き継がない。
+    if (!object || read(object.get(name("S"))) !== name("GoTo")) return null;
+    const target = destination(object.get(name("D")));
+    return target ? source.context.obj({ S: "GoTo", D: target }) : null;
+  }
+
+  function cleanActions(object) {
+    const copy = object.clone();
+    if (object.has(name("Dest"))) {
+      const target = destination(object.get(name("Dest")));
+      if (target) copy.set(name("Dest"), target); else copy.delete(name("Dest"));
+    }
+    if (object.has(name("A"))) {
+      const value = action(object.get(name("A")));
+      if (value) copy.set(name("A"), value); else copy.delete(name("A"));
+    }
+    copy.delete(name("AA"));
+    return copy;
+  }
+
+  function hasLinkAppearance(object) {
+    const ap = dict(object.get(name("AP")));
+    const normal = read(ap?.get(name("N")));
+    if (normal instanceof PDFStream || (normal instanceof PDFDict && read(normal.get(read(object.get(name("AS"))))) instanceof PDFStream)) return true;
+    const bs = dict(object.get(name("BS")));
+    const border = array(object.get(name("Border")));
+    const width = read(bs?.get(name("W")) ?? (border?.size() >= 3 ? border.get(2) : undefined));
+    return width instanceof PDFNumber && width.asNumber() > 0;
+  }
+
+  for (const pageIndex of selected) {
+    const page = pages[pageIndex];
+    const { stored, list } = annotations[pageIndex];
+    const refs = list?.asArray() ?? [];
+    if (stored && !list && read(stored) !== PDFNull) {
+      throw new Error(`元PDFの ${pageIndex + 1} ページ目の注釈一覧を読み取れません。このページを除くと保存できます。`);
+    }
+    const kept = [];
+    for (const ref of refs) {
+      const object = dict(ref);
+      if (!object) continue;
+      const copy = cleanActions(object);
+      // 行き先を失ったリンクでも、明示的な外観・枠線は動作なしで残す。
+      if (read(object.get(name("Subtype"))) === name("Link")
+          && (object.has(name("Dest")) || object.has(name("A")))
+          && !copy.has(name("Dest")) && !copy.has(name("A")) && !hasLinkAppearance(object)) {
+        setOverride(ref, PDFNull); continue;
+      }
+      for (const key of ["Contents", "T", "Subj", "NM", "RC"]) {
+        const text = compatiblePdfText(pdfLib, read(copy.get(name(key))));
+        if (text) copy.set(name(key), text);
+      }
+      copy.delete(name("StructParent"));
+      copy.set(name("P"), page.ref);
+      setOverride(ref, copy);
+      kept.push(ref instanceof PDFRef ? ref : copy);
+    }
+    const copy = cleanActions(page.node);
+    if (list) copy.set(name("Annots"), source.context.obj(kept));
+    else copy.delete(name("Annots"));
+    // 記事スレッドは書き出さないため、ページ側にも不完全なビーズの連鎖を残さない。
+    copy.delete(name("B"));
+    copy.delete(name("StructParents"));
+    if (read(copy.get(name("Tabs"))) === name("S")) copy.delete(name("Tabs"));
+    setOverride(page.ref, copy);
+  }
+  // 除外ページのWidgetをNullへ置換するだけでは、Fields/Kidsに無効な項目が残る。
+  // 値やAPは作り直さず、出力に残るフィールドの枝だけをコピーする。
+  const form = dict(source.catalog.get(name("AcroForm")))?.clone();
+  const retainedFields = new Set();
+  const fieldResults = new Map();
+  function field(ref, ancestors = new Set()) {
+    const original = dict(ref);
+    if (!original || ancestors.has(original)) return null;
+    if (fieldResults.has(original)) return fieldResults.get(original);
+    if (overrides.get(ref) === PDFNull || (!overrides.has(ref) && excluded(ref))) return null;
+    const children = array(original.get(name("Kids")));
+    const lineage = new Set(ancestors); lineage.add(original);
+    const kept = children?.asArray().map(child => field(child, lineage)).filter(Boolean);
+    if (children?.size() && !kept.length) { fieldResults.set(original, null); return null; }
+    const copy = overrides.get(ref) ?? original.clone();
+    if (children) copy.set(name("Kids"), source.context.obj(kept));
+    setOverride(ref, copy);
+    const result = ref instanceof PDFRef ? ref : copy;
+    retainedFields.add(ref); fieldResults.set(original, result);
+    return result;
+  }
+  if (form) {
+    const fields = array(form.get(name("Fields")));
+    if (fields) form.set(name("Fields"), source.context.obj(fields.asArray().map(ref => field(ref)).filter(Boolean)));
+    const calculationOrder = array(form.get(name("CO")));
+    if (calculationOrder) form.set(name("CO"), source.context.obj(calculationOrder.asArray().filter(ref => retainedFields.has(ref))));
+  }
+  // 除外ページとページツリー等は必要になったときだけ遮断し、全ページを再走査しない。
+  const context = Object.create(source.context);
+  context.lookup = (ref, ...types) => overrides.has(ref) ? overrides.get(ref)
+    : excluded(ref) ? PDFNull : source.context.lookup(ref, ...types);
+  return { source, context, read, dict, array, destination, action, named, form };
+}
+
+// PDF-libは未参照オブジェクトも保存するため、最後に到達可能なデータだけを残す。
+function prunePdfObjects(pdfLib, output) {
+  const pending = Object.values(output.context.trailerInfo).filter(Boolean);
+  const refs = new Set();
+  const objects = new Set();
+  while (pending.length) {
+    const object = pending.pop();
+    if (object instanceof pdfLib.PDFRef) {
+      const id = object.toString();
+      if (refs.has(id)) continue;
+      refs.add(id); pending.push(output.context.lookup(object)); continue;
+    }
+    if (!object || objects.has(object)) continue;
+    objects.add(object);
+    if (object instanceof pdfLib.PDFStream) pending.push(object.dict);
+    else if (object instanceof pdfLib.PDFDict) pending.push(...object.values());
+    else if (object instanceof pdfLib.PDFArray) pending.push(...object.asArray());
+  }
+  for (const [ref] of output.context.enumerateIndirectObjects()) if (!refs.has(ref.toString())) output.context.delete(ref);
+}
+
+return { indexPdfCopySource, createPdfCopyGraph, prunePdfObjects };
+})();
+
+// src/js/pdf-feature-policy.mjs
+const _pdfEditorModule14 = (() => {
+const { decodePdfText } = _pdfEditorModule12;
+
+// 非対応機能は通知し、表示の再生成やフォームの修復は行わない。
+function createPdfFeaturePolicy(pdfLib) {
+  const { PDFArray, PDFDict, PDFName, PDFStream } = pdfLib;
+  const name = PDFName.of;
+  const dynamicAnnotations = new Set(["Widget", "Screen", "RichMedia", "Movie", "Sound", "3D", "FileAttachment"]);
+  const actionTypes = new Set(["GoTo", "GoToR", "GoToE", "Launch", "Thread", "URI", "Sound", "Movie", "Hide", "Named", "SubmitForm", "ResetForm", "ImportData", "JavaScript", "SetOCGState", "Rendition", "Trans", "GoTo3DView", "RichMediaExecute"]);
+  const value = (dict, key) => dict.context.lookup(dict.get(name(key)));
+  const label = (dict, key) => value(dict, key) instanceof PDFName ? value(dict, key).decodeText() : undefined;
+  function visit(doc, callback) {
+    const pending = [doc.catalog, ...doc.context.enumerateIndirectObjects().map(([, object]) => object)];
+    const seen = new Set();
+    while (pending.length) {
+      const object = doc.context.lookup(pending.pop());
+      if (!object || seen.has(object)) continue;
+      seen.add(object);
+      if (object instanceof PDFStream) pending.push(object.dict);
+      else if (object instanceof PDFDict) { callback(object); pending.push(...object.values()); }
+      else if (object instanceof PDFArray) pending.push(...object.asArray());
+    }
+  }
+  function isDynamicAnnotation(dict) {
+    return dynamicAnnotations.has(label(dict, "Subtype"));
+  }
+  function inspect(doc) {
+    const features = new Set();
+    const form = value(doc.catalog, "AcroForm");
+    const fields = form instanceof PDFDict ? value(form, "Fields") : null;
+    if (form instanceof PDFDict && ((fields instanceof PDFArray && fields.size()) || form.has(name("XFA")))) {
+      features.add("フォーム");
+      if (form.has(name("XFA"))) features.add("XFAフォーム");
+    }
+    const names = value(doc.catalog, "Names");
+    if (names instanceof PDFDict && names.has(name("JavaScript"))) features.add("スクリプト");
+    if (names instanceof PDFDict && names.has(name("EmbeddedFiles"))) features.add("添付ファイル");
+    if (doc.catalog.has(name("OpenAction"))) features.add("自動動作");
+    if (doc.catalog.has(name("Threads"))) features.add("記事スレッド");
+    if (value(doc.catalog, "StructTreeRoot") instanceof PDFDict
+        || value(doc.catalog, "MarkInfo")?.get?.(name("Marked")) === pdfLib.PDFBool.True) features.add("読み上げ用タグ");
+    visit(doc, dict => {
+      const subtype = label(dict, "Subtype"), type = label(dict, "Type"), action = label(dict, "S");
+      if (action === "JavaScript") features.add("スクリプト");
+      else if (action !== "GoTo" && (actionTypes.has(action) || type === "Action")) features.add("外部リンク・その他の動作");
+      if (label(dict, "FT") === "Sig" || type === "Sig") features.add("電子署名");
+      if (type === "Filespec" && dict.has(name("EF"))) features.add("添付ファイル");
+      if (subtype === "Widget") features.add("フォーム");
+      else if (dynamicAnnotations.has(subtype)) features.add(subtype === "FileAttachment" ? "添付ファイル" : "埋め込みメディア・3D");
+      if ((type === "Page" || type === "Annot" || dict === doc.catalog) && dict.has(name("AA"))) features.add("自動動作");
+      const mainAction = value(dict, "A");
+      if ((type === "Annot" || dict.has(name("Rect"))) && mainAction instanceof PDFDict && label(mainAction, "S") !== "GoTo") features.add("外部リンク・その他の動作");
+      if (type === "Page" && ["Trans", "Dur", "PresSteps"].some(key => dict.has(name(key)))) features.add("ページの自動切替・演出");
+      if (type === "Page" && dict.has(name("B"))) features.add("記事スレッド");
+    });
+    return [...features].sort();
+  }
+  function removeActiveContent(doc) {
+    for (const key of ["OpenAction", "AA", "AF", "Collection", "Perms", "Requirements"]) doc.catalog.delete(name(key));
+    const form = value(doc.catalog, "AcroForm");
+    if (form instanceof PDFDict) form.delete(name("XFA")); // XML内の動作を解析・修復しない。
+    const names = value(doc.catalog, "Names");
+    if (names instanceof PDFDict) {
+      names.delete(name("JavaScript")); names.delete(name("EmbeddedFiles"));
+    }
+    // A/AA等を無差別に消すと同名のフォント資源まで壊すため、意味を持つ辞書だけを対象にする。
+    visit(doc, dict => {
+      const type = label(dict, "Type"), subtype = label(dict, "Subtype"), action = label(dict, "S");
+      if (type === "Action" || actionTypes.has(action)) {
+        if (action === "GoTo") {
+          for (const key of dict.keys()) if (!["S", "D"].includes(key.decodeText())) dict.delete(key);
+        } else for (const key of dict.keys()) dict.delete(key);
+      }
+      if (type === "Page") for (const key of ["AA", "AF", "Trans", "Dur", "PresSteps"]) dict.delete(name(key));
+      if (type === "Annot" || (subtype && dict.has(name("Rect")))) {
+        for (const key of ["AA", "PA", "AF", "FS", "RichMediaContent", "RichMediaSettings", "Movie", "Sound", "3DD", "3DA", "3DV"]) dict.delete(name(key));
+      }
+      if (["Tx", "Btn", "Ch", "Sig"].includes(label(dict, "FT"))) dict.delete(name("AA"));
+      if (type === "Filespec") for (const key of ["EF", "RF"]) dict.delete(name(key));
+    });
+  }
+  function formFieldPages(doc) {
+    const dictionary = ref => { const obj = doc.context.lookup(ref); return obj instanceof PDFDict ? obj : null; };
+    const form = dictionary(doc.catalog.get(name("AcroForm")));
+    const fields = form && value(form, "Fields");
+    const result = new Map();
+    if (!(fields instanceof PDFArray) || !fields.size()) return result;
+    const widgets = new Map(), pageRefs = new Map();
+    for (const [index, page] of doc.getPages().entries()) {
+      pageRefs.set(page.ref, index);
+      const annotations = value(page.node, "Annots");
+      if (!(annotations instanceof PDFArray)) continue;
+      for (const ref of annotations.asArray()) {
+        const item = dictionary(ref);
+        if (item && label(item, "Subtype") === "Widget") widgets.set(item, index);
+      }
+    }
+    const seen = new Set();
+    const pending = fields.asArray().map(ref => [ref, ""]);
+    while (pending.length) {
+      const [ref, parentName] = pending.pop();
+      const item = dictionary(ref);
+      if (!item || seen.has(item)) continue;
+      seen.add(item);
+      const part = value(item, "T");
+      const ownName = part instanceof pdfLib.PDFString || part instanceof pdfLib.PDFHexString ? decodePdfText(pdfLib, part) : "";
+      const fullName = ownName ? [parentName, ownName].filter(Boolean).join(".") : parentName;
+      const children = value(item, "Kids");
+      if (children instanceof PDFArray && children.size()) {
+        for (const child of children.asArray()) pending.push([child, fullName]);
+      } else if (fullName && result.get(fullName) !== null) {
+        const pageIndex = widgets.get(item) ?? pageRefs.get(item.get(name("P")));
+        if (pageIndex === undefined) {
+          // ページにひも付かない欄は、ページを抜き出してもフォーム辞書に残る。
+          result.set(fullName, null);
+        } else {
+          const indices = result.get(fullName) ?? new Set();
+          indices.add(pageIndex);
+          result.set(fullName, indices);
+        }
+      }
+    }
+    return result;
+  }
+  return { inspect, formFieldPages, isDynamicAnnotation, removeActiveContent };
+}
+
+function unsupportedPdfWarning(fileName, features) {
+  if (!features.length) return "";
+  const lines = [fileName + "：" + features.join("、") + " は非対応です。"];
+  if (features.includes("読み上げ用タグ")) lines.push("PDF保存時、読み上げ順や見出し等を記録したタグは引き継がれません。");
+  if (features.some(feature => feature !== "読み上げ用タグ")) {
+    lines.push("フォーム等の表示データは再生成・修復せず引き継ぎます。PDF保存時にスクリプト・外部動作・メディアの再生用データ・記事スレッド等を除去します。出力後の表示・動作をご確認ください。");
+  }
+  return lines.join("\n");
+}
+
+// 実際に一覧または出力対象にあるページだけを調べる。履歴にしかないPDFは参照しない。
+function duplicatePdfFormWarning(pages, sources, addedSourceIds) {
+  if (sources.size < 2) return "";
+  const bySource = new Map();
+  for (const page of pages) {
+    if (!bySource.has(page.sourcePdfId)) bySource.set(page.sourcePdfId, new Set());
+    bySource.get(page.sourcePdfId).add(page.sourceIndex);
+  }
+  const matches = new Map();
+  for (const [id, indices] of bySource) {
+    for (const [field, fieldPages] of sources.get(id)?.formFieldPages ?? []) {
+      if (fieldPages && ![...fieldPages].some(index => indices.has(index))) continue;
+      if (!matches.has(field)) matches.set(field, []);
+      matches.get(field).push(id);
+    }
+  }
+  const duplicates = [...matches].filter(([, ids]) => ids.length > 1
+    && (!addedSourceIds || ids.some(id => addedSourceIds.has(id))));
+  if (!duplicates.length) return "";
+  const lines = duplicates.slice(0, 10).map(([field, ids]) =>
+    "「" + field + "」：" + ids.map(id => sources.get(id).file.name).join("、"));
+  if (duplicates.length > 10) lines.push("ほか " + (duplicates.length - 10) + " 件");
+  return "別々のPDFに同名のフォーム欄があります。結合すると、閲覧・集計ツールによって値を区別できないことがあります。必要なら別々に保存してください。\n"
+    + lines.join("\n");
+}
+
+// 選択ページに残るフォーム辞書を引き継ぐ。名前・資源・表示の再生成は行わない。
+function copyPdfFormData(pdfLib, output, graphs) {
+  const name = pdfLib.PDFName.of;
+  let target;
+  for (const graph of graphs) {
+    const form = graph.form;
+    if (!form) continue;
+    const copied = graph.copier.copy(form);
+    const fields = target && output.context.lookup(target.get(name("Fields")));
+    const incoming = output.context.lookup(copied.get(name("Fields")));
+    if (!target || ((!(fields instanceof pdfLib.PDFArray) || !fields.size())
+        && incoming instanceof pdfLib.PDFArray && incoming.size())) {
+      // 欄のないPDFの既定フォント等で、実際に残るフォームの設定を上書きしない。
+      target = copied;
+      output.catalog.set(name("AcroForm"), target);
+    } else if (fields instanceof pdfLib.PDFArray && incoming instanceof pdfLib.PDFArray) {
+      for (const ref of incoming.asArray()) fields.push(ref);
+    }
+  }
+}
+
+return { createPdfFeaturePolicy, unsupportedPdfWarning, duplicatePdfFormWarning, copyPdfFormData };
+})();
+
+// src/js/pdf-navigation.mjs
+const _pdfEditorModule15 = (() => {
+const { compatiblePdfText } = _pdfEditorModule12;
+
+// リンクはコピー用ビューで解決し、名前付き移動先としおりは出力文書用に構築し直す。
+function mergePdfNavigation(pdfLib, output, graphs) {
+  const name = pdfLib.PDFName.of;
+  const destinations = new Map();
+  for (const graph of graphs) {
+    for (const [label, value] of graph.named) {
+      const destination = graph.destination(value);
+      if (!destination) continue;
+      let unique = label, suffix = 2;
+      while (destinations.has(unique)) unique = label + "_" + suffix++;
+      destinations.set(unique, graph.copier.copy(destination));
+    }
+  }
+  if (destinations.size) {
+    const pairs = output.context.obj([]);
+    for (const label of [...destinations.keys()].sort()) {
+      pairs.push(pdfLib.PDFHexString.fromText(label)); pairs.push(destinations.get(label));
+    }
+    output.catalog.set(name("Names"), output.context.obj({ Dests: { Names: pairs } }));
+  }
+
+  const top = [];
+  for (const graph of graphs) {
+    const root = graph.dict(graph.source.catalog.get(name("Outlines")));
+    const visited = new Set();
+    function siblings(first, depth = 0) {
+      if (depth > 128) throw new Error("しおりの階層が深すぎるため保存できません。");
+      const entries = [];
+      let ref = first;
+      while (ref) {
+        const original = graph.dict(ref);
+        if (!original || visited.has(original)) break;
+        visited.add(original);
+        const children = siblings(original.get(name("First")), depth + 1);
+        const destination = original.has(name("Dest")) ? graph.destination(original.get(name("Dest"))) : null;
+        const action = original.has(name("A")) ? graph.action(original.get(name("A"))) : null;
+        const hasTarget = original.has(name("Dest")) || original.has(name("A"));
+        if (children.length || destination || action || !hasTarget) {
+          const value = output.context.obj({});
+          const title = original.get(name("Title"));
+          if (title) value.set(name("Title"), compatiblePdfText(pdfLib, graph.read(title)) ?? graph.copier.copy(title));
+          for (const key of ["C", "F"]) if (original.has(name(key))) value.set(name(key), graph.copier.copy(original.get(name(key))));
+          if (destination) value.set(name("Dest"), graph.copier.copy(destination));
+          if (action) value.set(name("A"), graph.copier.copy(action));
+          const collapsed = (graph.read(original.get(name("Count")))?.asNumber?.() ?? 0) < 0;
+          entries.push({ ref: output.context.register(value), value, children, collapsed });
+        }
+        ref = original.get(name("Next"));
+      }
+      return entries;
+    }
+    if (root) top.push(...siblings(root.get(name("First"))));
+  }
+  if (!top.length) return;
+  const root = output.context.obj({ Type: "Outlines" });
+  const rootRef = output.context.register(root);
+  function connect(entries, parent, parentRef) {
+    parent.set(name("First"), entries[0].ref); parent.set(name("Last"), entries.at(-1).ref);
+    let visible = 0;
+    for (const [index, entry] of entries.entries()) {
+      entry.value.set(name("Parent"), parentRef);
+      if (index) entry.value.set(name("Prev"), entries[index - 1].ref);
+      if (index + 1 < entries.length) entry.value.set(name("Next"), entries[index + 1].ref);
+      let childCount = 0;
+      if (entry.children.length) {
+        childCount = connect(entry.children, entry.value, entry.ref);
+        entry.value.set(name("Count"), pdfLib.PDFNumber.of(entry.collapsed ? -childCount : childCount));
+      }
+      visible += 1 + (entry.collapsed ? 0 : childCount);
+    }
+    return visible;
+  }
+  root.set(name("Count"), pdfLib.PDFNumber.of(connect(top, root, rootRef)));
+  output.catalog.set(name("Outlines"), rootRef);
+}
+
+return { mergePdfNavigation };
+})();
+
+// src/js/pdf-annotation-links.mjs
+const _pdfEditorModule16 = (() => {
+// 親注釈に追随するポップアップ・返信も、推移的に削除する。
+// 注釈配列からの削除に限定し、本文や共有リソースには触れない。
+function removePdfAnnotationsAndReplies(pdfLib, page, removed) {
+  const refs = page.node.Annots();
+  if (!refs || !removed.size) return;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const ref of refs.asArray()) {
+      const dict = page.doc.context.lookup(ref, pdfLib.PDFDict);
+      const parent = dict.get(pdfLib.PDFName.of("Parent")) ?? dict.get(pdfLib.PDFName.of("IRT"));
+      if (!removed.has(ref.toString()) && parent && removed.has(parent.toString())) {
+        removed.add(ref.toString());
+        changed = true;
+      }
+    }
+  }
+  for (let index = refs.size() - 1; index >= 0; index--) {
+    if (removed.has(refs.get(index).toString())) refs.remove(index);
+  }
+}
+
+return { removePdfAnnotationsAndReplies };
+})();
+
+// src/js/annotation-locks.mjs
+const _pdfEditorModule17 = (() => {
+// 個別ロックは誤操作防止として統一する。非表示・レイヤーの指定とは分離する。
+const annotationLockMask = 64 | 128 | 512;
+
+function annotationIsLocked(flags) {
+  return Boolean(flags & annotationLockMask);
+}
+
+function annotationOutputFlags(annotation, original = 4) {
+  const flags = (annotation.pdfFlags ?? original) & ~annotationLockMask;
+  return annotation.locked ? flags | 128 | 512 : flags;
+}
+
+function annotationSelectionLock(annotations) {
+  const count = annotations.filter(annotation => annotation.locked).length;
+  return { any: count > 0, all: annotations.length > 0 && count === annotations.length,
+    mixed: count > 0 && count < annotations.length, count };
+}
+
+function setAnnotationsLocked(annotations, ids, locked) {
+  return annotations.map(annotation => ids.has(annotation.id) && Boolean(annotation.locked) !== locked
+    ? { ...annotation, locked } : annotation);
+}
+
+return { annotationLockMask, annotationIsLocked, annotationOutputFlags, annotationSelectionLock, setAnnotationsLocked };
 })();
 
 // src/js/drawing-styles.mjs
@@ -3890,11 +3933,11 @@ return { normalizeRotation, clientToPdfPoint, pdfViewportScale };
 
 // src/js/pdf-annotations.mjs
 const _pdfEditorModule20 = (() => {
-const { annotationIsLocked, annotationOutputFlags } = _pdfEditorModule13;
-const { annotationBounds, annotationFillOpacity, colorChannels, isTextAnnotation, opacityFromTransparency, renderTextAnnotationImage, textBoxPointToPdf, noteInkColor, lineArrowPoints } = _pdfEditorModule17;
+const { annotationIsLocked, annotationOutputFlags } = _pdfEditorModule17;
+const { annotationBounds, annotationFillOpacity, colorChannels, isTextAnnotation, opacityFromTransparency, renderTextAnnotationImage, textBoxPointToPdf, noteInkColor, lineArrowPoints } = _pdfEditorModule11;
 const { normalizeDrawingStyle } = _pdfEditorModule18;
 const { normalizeRotation } = _pdfEditorModule19;
-const { decodePdfText } = _pdfEditorModule8;
+const { decodePdfText } = _pdfEditorModule12;
 
 const markupKey = "PDFPageEditorV1";
 const markupSubtypes = { text: "FreeText", note: "FreeText", rect: "Square", line: "Line", pen: "Ink", highlight: "Highlight", stamp: "Stamp" };
@@ -4417,11 +4460,11 @@ return { PdfResources, loadLibraries };
 
 // src/js/external-annotations.mjs
 const _pdfEditorModule22 = (() => {
-const { annotationIsLocked, annotationOutputFlags } = _pdfEditorModule13;
-const { removePdfAnnotationsAndReplies } = _pdfEditorModule12;
+const { annotationIsLocked, annotationOutputFlags } = _pdfEditorModule17;
+const { removePdfAnnotationsAndReplies } = _pdfEditorModule16;
 const { PdfResources } = _pdfEditorModule21;
-const { annotationSavedState, currentOriginalAppearance } = _pdfEditorModule16;
-const { setExternalAnnotationRaster, releaseExternalAnnotationRasters } = _pdfEditorModule17;
+const { annotationSavedState, currentOriginalAppearance } = _pdfEditorModule10;
+const { externalRasterScale, setExternalAnnotationRaster, releaseExternalAnnotationRasters } = _pdfEditorModule11;
 
 // リンク、フォーム部品、親注釈に従うポップアップは個別の操作対象にしない。
 const relatedAnnotationSubtypes = new Set(["Link", "Widget", "Popup"]);
@@ -4647,7 +4690,8 @@ async function openExternalAnnotationRenderer(pdfjs, bytes, sourceId, inkPreview
     await task.destroy().catch(console.warn);
     throw error;
   }
-  const cached = new Map();
+  // 完了済みの倍率は実際に保持しているCanvasから取得する。
+  const pending = new Map();
   return {
     async prepare(annotations, requestedScale = 3) {
       for (const annotation of annotations) {
@@ -4661,7 +4705,8 @@ async function openExternalAnnotationRenderer(pdfjs, bytes, sourceId, inkPreview
         const height = (rect[3] - rect[1]) / sy;
         const scale = Math.min(Math.max(3, requestedScale * Math.max(sx, sy)),
           8192 / Math.max(width, height), Math.sqrt(14_000_000 / (width * height)));
-        const previous = cached.get(key);
+        if (externalRasterScale(key) >= scale) continue;
+        const previous = pending.get(key);
         if (previous?.scale >= scale) {
           await previous.promise;
           continue;
@@ -4687,17 +4732,16 @@ async function openExternalAnnotationRenderer(pdfjs, bytes, sourceId, inkPreview
             throw error;
           }
         })();
-        cached.set(key, { scale, promise });
+        pending.set(key, { scale, promise });
         try {
           await promise;
-        } catch (error) {
-          if (cached.get(key)?.promise === promise) cached.delete(key);
-          throw error;
+        } finally {
+          if (pending.get(key)?.promise === promise) pending.delete(key);
         }
       }
     },
     async destroy() {
-      await Promise.allSettled([...cached.values()].map(entry => entry.promise));
+      await Promise.allSettled([...pending.values()].map(entry => entry.promise));
       releaseExternalAnnotationRasters(sourceId);
       await task.destroy();
     },
@@ -4763,20 +4807,20 @@ return { mergePdfLayers };
 
 // src/js/pdf-export.mjs
 const _pdfEditorModule24 = (() => {
-const { createPdfCopyGraph, indexPdfCopySource, prunePdfObjects } = _pdfEditorModule9;
-const { createPdfFeaturePolicy, copyPdfFormData } = _pdfEditorModule10;
-const { mergePdfNavigation } = _pdfEditorModule11;
+const { createPdfCopyGraph, indexPdfCopySource, prunePdfObjects } = _pdfEditorModule13;
+const { createPdfFeaturePolicy, copyPdfFormData } = _pdfEditorModule14;
+const { mergePdfNavigation } = _pdfEditorModule15;
 const { applyPdfOutputSecurity, normalizePdfPermissions } = _pdfEditorModule3;
-const { removePdfAnnotationsAndReplies } = _pdfEditorModule12;
+const { removePdfAnnotationsAndReplies } = _pdfEditorModule16;
 const { createPdfAnnotationCodec } = _pdfEditorModule20;
 const { normalizeRotation } = _pdfEditorModule19;
 const { createExternalAnnotationCodec } = _pdfEditorModule22;
 const { mergePdfLayers } = _pdfEditorModule23;
 const { initializeGeneratedPdf, copyPdfOutputIntents, generatedPdfVersionLabel } = _pdfEditorModule4;
-const { createImagePdf } = _pdfEditorModule14;
-const { prepareStampBitmap } = _pdfEditorModule15;
-const { annotationAppearanceState, annotationSavedState } = _pdfEditorModule16;
-const { annotationOutputFlags } = _pdfEditorModule13;
+const { createImagePdf } = _pdfEditorModule8;
+const { prepareStampBitmap } = _pdfEditorModule9;
+const { annotationAppearanceState, annotationSavedState } = _pdfEditorModule10;
+const { annotationOutputFlags } = _pdfEditorModule17;
 
 class ExportSourceError extends Error {}
 
@@ -5171,7 +5215,7 @@ return { openSourcePdf, renderPdfThumbnail, renderPdfPreviewPages, cappedRasterS
 // src/js/image-export.mjs
 const _pdfEditorModule27 = (() => {
 const { normalizeRotation, pdfViewportScale } = _pdfEditorModule19;
-const { drawAnnotationsOnCanvas } = _pdfEditorModule17;
+const { drawAnnotationsOnCanvas } = _pdfEditorModule11;
 const { renderPageCanvas } = _pdfEditorModule26;
 
 const maxImageSide = 16_384;
@@ -5269,6 +5313,7 @@ return { ImageExportError, exportPageImage };
 
 // src/js/export-job.mjs
 const _pdfEditorModule28 = (() => {
+const { retainExternalRasters } = _pdfEditorModule11;
 const { ExportSourceError } = _pdfEditorModule24;
 const { exportPageImage, ImageExportError } = _pdfEditorModule27;
 
@@ -5408,9 +5453,14 @@ function createExportRunner(pdfExporter, fflate) {
     const createFile = image
       ? async ([page]) => {
         const source = sources.get(page.sourcePdfId);
-        await source.externalRenderer?.prepare(page.annotations, dpi / 72);
-        const sourcePage = await source.reader.getPage(page.sourceIndex + 1);
-        return exportPageImage(sourcePage, page, plan);
+        const release = retainExternalRasters(page.annotations);
+        try {
+          await source.externalRenderer?.prepare(page.annotations, dpi / 72);
+          const sourcePage = await source.reader.getPage(page.sourceIndex + 1);
+          return await exportPageImage(sourcePage, page, plan);
+        } finally {
+          release();
+        }
       }
       : async outputPages => {
         const bytes = await pdfExporter.assembleOutputPdf(outputPages, inputPdfs, plan.pdfSettings,
@@ -5609,10 +5659,10 @@ const { openSourcePdf } = _pdfEditorModule26;
 const { loadLibraries } = _pdfEditorModule21;
 const { ExportSourceError, createPdfExporter } = _pdfEditorModule24;
 const { createExportPlan, createExportRunner, exportsWholeDocumentAsPdf } = _pdfEditorModule28;
-const { imageFormatForType, sourceImageFormat } = _pdfEditorModule14;
+const { imageFormatForType, sourceImageFormat } = _pdfEditorModule8;
 const { readSourcePdfProperties, validatePdfOutputSettings } = _pdfEditorModule3;
 const { openExternalAnnotationRenderer } = _pdfEditorModule22;
-const { duplicatePdfFormWarning, unsupportedPdfWarning } = _pdfEditorModule10;
+const { duplicatePdfFormWarning, unsupportedPdfWarning } = _pdfEditorModule14;
 const { ImageExportError } = _pdfEditorModule27;
 
 function createEditorFiles({
@@ -6149,7 +6199,7 @@ const _pdfEditorModule34 = (() => {
 const { createThumbnailCache } = _pdfEditorModule33;
 const { thumbnailSizes } = _pdfEditorModule2;
 const { renderPdfThumbnail } = _pdfEditorModule26;
-const { drawAnnotationsOnCanvas } = _pdfEditorModule17;
+const { drawAnnotationsOnCanvas, retainExternalRasters } = _pdfEditorModule11;
 const { canMoveDocumentPages } = _pdfEditorModule31;
 
 function createPageList({
@@ -6304,6 +6354,7 @@ function createPageList({
   async function drawThumbnail(card) {
     const page = card.page;
     const [width, height] = thumbnailSizes.large;
+    const release = retainExternalRasters(page.annotations);
     let canvas;
     card.pending = true;
     activeThumbnailRenders += 1;
@@ -6334,6 +6385,7 @@ function createPageList({
         console.warn(error);
       }
     } finally {
+      release();
       if (canvas) canvas.width = canvas.height = 0;
       card.task = null;
       card.pending = false;
@@ -6519,7 +6571,7 @@ return { createPreviewCache };
 
 // src/js/preview-view.mjs
 const _pdfEditorModule36 = (() => {
-const { drawAnnotationsOnCanvas } = _pdfEditorModule17;
+const { drawAnnotationsOnCanvas } = _pdfEditorModule11;
 
 // 描画済みPDFと注釈をDOMへ配置する。編集対象の変更は呼び出し元へ委ねる。
 function mountPreviewPages(nodes, rendered, models, indexes, activeIndex, activatePage, drawMarks = drawAnnotationsOnCanvas) {
@@ -6734,7 +6786,7 @@ return { bindPaneSeparator };
 // src/js/preview-detail.mjs
 const _pdfEditorModule39 = (() => {
 const { cappedRasterScale, previewPixelRatio, renderPdfPreviewRegion } = _pdfEditorModule26;
-const { drawAnnotationsOnCanvas } = _pdfEditorModule17;
+const { drawAnnotationsOnCanvas } = _pdfEditorModule11;
 
 const settleDelayMs = 100;
 const panMargin = 96;
@@ -6878,6 +6930,7 @@ return { createPreviewDetail };
 // src/js/preview-controller.mjs
 const _pdfEditorModule40 = (() => {
 const { adjacentPreviewIndex, previewPageIndexes } = _pdfEditorModule25;
+const { retainExternalRasters } = _pdfEditorModule11;
 const { createPreviewCache } = _pdfEditorModule35;
 const { renderPdfPreviewPages, previewPixelRatio } = _pdfEditorModule26;
 const { mountPreviewPages } = _pdfEditorModule36;
@@ -6965,6 +7018,8 @@ function createPreviewController({
 
   function replacePreviewRender(key) {
     if (key === null) {
+      preview.releaseRasters?.();
+      preview.releaseRasters = null;
       previewCache.clear();
       previewDetail.clear();
       preview.pendingPagePosition = null;
@@ -6995,7 +7050,7 @@ function createPreviewController({
       if (!model) return "blank";
       if (!previewAnnotationVersions.has(model.annotations)) previewAnnotationVersions.set(model.annotations, nextPreviewAnnotationVersion++);
       const annotationVersion = model.id === page?.id
-        ? model.annotations.filter(annotation => annotation.kind === "external").map(annotation => [annotation.id, annotation.scaleX ?? 1, annotation.scaleY ?? 1].join(":")).join(",")
+        ? model.annotations.filter(annotation => annotation.appearanceKey || annotation.kind === "external").map(annotation => [annotation.id, annotation.scaleX ?? 1, annotation.scaleY ?? 1].join(":")).join(",")
         : previewAnnotationVersions.get(model.annotations);
       return [model.id, model.addedRotation, annotationVersion].join(":");
     });
@@ -7012,6 +7067,8 @@ function createPreviewController({
       if (!page || preview.centerOnRender) preview.pendingPagePosition = null;
       else if (preview.bitmap) preview.pendingPagePosition = capturePagePosition();
       previewDetail.detach();
+      preview.releaseRasters?.();
+      preview.releaseRasters = null;
       interaction.previewTouches?.reset();
       preview.bitmap = null;
       preview.stampTargets = [];
@@ -7024,6 +7081,7 @@ function createPreviewController({
     }
     if (!page) { previewCache.clear(); return; }
     preview.rendering = true;
+    let release = retainExternalRasters(models.flatMap(model => model?.annotations ?? []));
     try {
       // ページ移動や倍率変更が待機中に起きる。新しい表示を古い非同期結果で上書きしない。
       const sourcePages = await Promise.all(models.map(model => model ? loadSourcePage(model) : null));
@@ -7060,6 +7118,9 @@ function createPreviewController({
           goToPreview(documentHistory.pages.findIndex(page => page.id === model.id));
         });
       preview.stampTargets = pageLayers;
+      preview.releaseRasters?.();
+      preview.releaseRasters = release;
+      release = null;
       previewCache.activate(page.id, baseKey, rendered.entries, documentHistory.pages);
       previewDetail.setPages(pageLayers);
       ui["preview-sheet"].hidden = false; ui["preview-message"].hidden = true;
@@ -7076,6 +7137,8 @@ function createPreviewController({
       if (version === preview.renderVersion) preview.renderKey = null;
       if (version === preview.renderVersion && error.name !== "RenderingCancelledException") {
         previewDetail.clear();
+        preview.releaseRasters?.();
+        preview.releaseRasters = null;
         preview.bitmap = null;
         updatePreviewMeta();
         refreshHighlightTextLayer();
@@ -7084,6 +7147,7 @@ function createPreviewController({
         console.warn(error);
       }
     } finally {
+      release?.();
       if (version === preview.renderVersion) {
         preview.renderTask = null; preview.rendering = false;
         updateAnnotationControls(workspaceAvailable() && Boolean(activePreviewPage()));
@@ -7536,7 +7600,7 @@ return { createPreviewController };
 
 // src/js/annotation-interaction.mjs
 const _pdfEditorModule41 = (() => {
-const { isTextAnnotation, annotationBounds, annotationHandles, translateAnnotation, resizeExternalAnnotation, annotationFillOpacity, textAnnotationPadding, lineArrowPoints } = _pdfEditorModule17;
+const { isTextAnnotation, annotationBounds, annotationHandles, translateAnnotation, resizeExternalAnnotation, annotationFillOpacity, textAnnotationPadding, lineArrowPoints } = _pdfEditorModule11;
 
 function pointInBounds([x, y], bounds, margin = 0) {
   return x >= bounds.left - margin && x <= bounds.right + margin
@@ -7702,7 +7766,7 @@ return { pointInBounds, annotationsInSelectionBox, findAnnotationHandle, annotat
 
 // src/js/annotation-layout.mjs
 const _pdfEditorModule42 = (() => {
-const { annotationBounds, translateAnnotation } = _pdfEditorModule17;
+const { annotationBounds, translateAnnotation } = _pdfEditorModule11;
 
 const alignmentTolerance = 1e-7;
 
@@ -7836,9 +7900,9 @@ const _pdfEditorModule43 = (() => {
 const { clientToPdfPoint, pdfViewportScale } = _pdfEditorModule19;
 const { annotationDragCursor, annotationsInSelectionBox, findAnnotationHandle, fitAnnotationToPage, hitTestAnnotation, pointInBounds, transformAnnotationDrag } = _pdfEditorModule41;
 const { makeAnnotationName } = _pdfEditorModule20;
-const { annotationBounds, isTextAnnotation, renderTextAnnotationImage } = _pdfEditorModule17;
+const { annotationBounds, isTextAnnotation, renderTextAnnotationImage } = _pdfEditorModule11;
 const { annotationGroupBounds, translateAnnotationGroup } = _pdfEditorModule42;
-const { annotationSelectionLock } = _pdfEditorModule13;
+const { annotationSelectionLock } = _pdfEditorModule17;
 
 function createAnnotationGestures({
   activePreviewPage,
@@ -8310,7 +8374,7 @@ return { createAnnotationGestures };
 
 // src/js/annotation-clipboard.mjs
 const _pdfEditorModule44 = (() => {
-const { translateAnnotation } = _pdfEditorModule17;
+const { translateAnnotation } = _pdfEditorModule11;
 const { annotationGroupBounds } = _pdfEditorModule42;
 const { makeAnnotationName } = _pdfEditorModule20;
 const { pdfViewportScale } = _pdfEditorModule19;
@@ -8399,13 +8463,13 @@ const _pdfEditorModule46 = (() => {
 const { createAnnotationGestures } = _pdfEditorModule43;
 const { drawingStyleRanges, loadDrawingStyles, normalizeDrawingStyle, saveDrawingStyles, styleInputProperties, toolStyleFields } = _pdfEditorModule18;
 const { createAnnotationCopies } = _pdfEditorModule44;
-const { annotationSelectionLock, setAnnotationsLocked } = _pdfEditorModule13;
-const { drawAnnotationsOnCanvas, isTextAnnotation } = _pdfEditorModule17;
+const { annotationSelectionLock, setAnnotationsLocked } = _pdfEditorModule17;
+const { drawAnnotationsOnCanvas, isTextAnnotation } = _pdfEditorModule11;
 const { selectedHighlightQuads, selectedPageText } = _pdfEditorModule45;
 const { makeAnnotationName } = _pdfEditorModule20;
 const { changeDocumentAnnotations } = _pdfEditorModule31;
 const { arrangeAnnotations } = _pdfEditorModule42;
-const { loadStampImage, placeImageStamp } = _pdfEditorModule15;
+const { loadStampImage, placeImageStamp } = _pdfEditorModule9;
 const { fitAnnotationToPage } = _pdfEditorModule41;
 
 function createAnnotationTools({

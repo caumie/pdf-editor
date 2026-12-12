@@ -2,7 +2,7 @@ import { annotationIsLocked, annotationOutputFlags } from "./annotation-locks.mj
 import { removePdfAnnotationsAndReplies } from "./pdf-annotation-links.mjs";
 import { PdfResources } from "./libraries.mjs";
 import { annotationSavedState, currentOriginalAppearance } from "./annotation-state.mjs";
-import { setExternalAnnotationRaster, releaseExternalAnnotationRasters } from "./annotations.mjs";
+import { externalRasterScale, setExternalAnnotationRaster, releaseExternalAnnotationRasters } from "./annotations.mjs";
 
 // リンク、フォーム部品、親注釈に従うポップアップは個別の操作対象にしない。
 const relatedAnnotationSubtypes = new Set(["Link", "Widget", "Popup"]);
@@ -228,7 +228,8 @@ export async function openExternalAnnotationRenderer(pdfjs, bytes, sourceId, ink
     await task.destroy().catch(console.warn);
     throw error;
   }
-  const cached = new Map();
+  // 完了済みの倍率は実際に保持しているCanvasから取得する。
+  const pending = new Map();
   return {
     async prepare(annotations, requestedScale = 3) {
       for (const annotation of annotations) {
@@ -242,7 +243,8 @@ export async function openExternalAnnotationRenderer(pdfjs, bytes, sourceId, ink
         const height = (rect[3] - rect[1]) / sy;
         const scale = Math.min(Math.max(3, requestedScale * Math.max(sx, sy)),
           8192 / Math.max(width, height), Math.sqrt(14_000_000 / (width * height)));
-        const previous = cached.get(key);
+        if (externalRasterScale(key) >= scale) continue;
+        const previous = pending.get(key);
         if (previous?.scale >= scale) {
           await previous.promise;
           continue;
@@ -268,17 +270,16 @@ export async function openExternalAnnotationRenderer(pdfjs, bytes, sourceId, ink
             throw error;
           }
         })();
-        cached.set(key, { scale, promise });
+        pending.set(key, { scale, promise });
         try {
           await promise;
-        } catch (error) {
-          if (cached.get(key)?.promise === promise) cached.delete(key);
-          throw error;
+        } finally {
+          if (pending.get(key)?.promise === promise) pending.delete(key);
         }
       }
     },
     async destroy() {
-      await Promise.allSettled([...cached.values()].map(entry => entry.promise));
+      await Promise.allSettled([...pending.values()].map(entry => entry.promise));
       releaseExternalAnnotationRasters(sourceId);
       await task.destroy();
     },

@@ -1,3 +1,4 @@
+import { retainExternalRasters } from "./annotations.mjs";
 import { ExportSourceError } from "./pdf-export.mjs";
 import { exportPageImage, ImageExportError } from "./image-export.mjs";
 
@@ -137,9 +138,14 @@ export function createExportRunner(pdfExporter, fflate) {
     const createFile = image
       ? async ([page]) => {
         const source = sources.get(page.sourcePdfId);
-        await source.externalRenderer?.prepare(page.annotations, dpi / 72);
-        const sourcePage = await source.reader.getPage(page.sourceIndex + 1);
-        return exportPageImage(sourcePage, page, plan);
+        const release = retainExternalRasters(page.annotations);
+        try {
+          await source.externalRenderer?.prepare(page.annotations, dpi / 72);
+          const sourcePage = await source.reader.getPage(page.sourceIndex + 1);
+          return await exportPageImage(sourcePage, page, plan);
+        } finally {
+          release();
+        }
       }
       : async outputPages => {
         const bytes = await pdfExporter.assembleOutputPdf(outputPages, inputPdfs, plan.pdfSettings,

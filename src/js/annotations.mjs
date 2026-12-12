@@ -4,11 +4,54 @@ import { currentOriginalAppearance } from "./annotation-state.mjs";
 const textAnnotationImages = new WeakMap();
 const defaultTextRasterScale = 3;
 const externalAnnotationRasters = new Map();
+const rasterUsers = new Map();
+const unusedRasterLimit = 32 * 1024 * 1024;
+
+// 画面・サムネイル・画像出力が同じ外観を同時に使う。最後の利用者が離れてから破棄する。
+export function retainExternalRasters(annotations) {
+  const keys = new Set(annotations.map(annotation => annotation.appearanceKey).filter(Boolean));
+  for (const key of keys) {
+    rasterUsers.set(key, (rasterUsers.get(key) ?? 0) + 1);
+    const raster = externalAnnotationRasters.get(key);
+    if (raster) {
+      externalAnnotationRasters.delete(key);
+      externalAnnotationRasters.set(key, raster);
+    }
+  }
+  return () => {
+    if (!keys.size) return;
+    for (const key of keys) {
+      const remaining = rasterUsers.get(key) - 1;
+      if (remaining) rasterUsers.set(key, remaining);
+      else rasterUsers.delete(key);
+    }
+    keys.clear();
+    trimExternalRasters();
+  };
+}
+
+function trimExternalRasters() {
+  let bytes = 0;
+  for (const [key, { canvas }] of [...externalAnnotationRasters].reverse()) {
+    if (rasterUsers.has(key)) continue;
+    const size = canvas.width * canvas.height * 4;
+    if (bytes + size <= unusedRasterLimit) bytes += size;
+    else {
+      externalAnnotationRasters.delete(key);
+      canvas.width = canvas.height = 0;
+    }
+  }
+}
+
+export function externalRasterScale(key) {
+  return externalAnnotationRasters.get(key)?.scale ?? 0;
+}
 
 export function setExternalAnnotationRaster(key, raster) {
   const previous = externalAnnotationRasters.get(key);
   if (previous && previous !== raster) previous.canvas.width = previous.canvas.height = 0;
   externalAnnotationRasters.set(key, raster);
+  if (!rasterUsers.has(key)) trimExternalRasters();
 }
 
 export function releaseExternalAnnotationRasters(sourceId) {

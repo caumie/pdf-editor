@@ -1,3 +1,4 @@
+import { retainExternalRasters } from "../../src/js/annotations.mjs";
 import { createPreviewCache } from "../../src/js/preview-cache.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -30,6 +31,7 @@ export function installEditorHandler(context, name) {
   context.files ??= state;
   context.list ??= state;
   context.previewUi ??= state;
+  context.retainExternalRasters ??= retainExternalRasters;
   context.previewCache ??= createPreviewCache();
   context.previewPixelRatio ??= () => 1;
   context.previewDetail ??= { detach() {}, refine() {}, clear() {}, setPages() {}, schedule() {} };

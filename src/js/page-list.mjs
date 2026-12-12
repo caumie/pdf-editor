@@ -1,7 +1,7 @@
 import { createThumbnailCache } from "./thumbnail-cache.mjs";
 import { thumbnailSizes } from "./view-sizes.mjs";
 import { renderPdfThumbnail } from "./pdf-preview.mjs";
-import { drawAnnotationsOnCanvas } from "./annotations.mjs";
+import { drawAnnotationsOnCanvas, retainExternalRasters } from "./annotations.mjs";
 import { canMoveDocumentPages } from "./document-pages.mjs";
 
 export function createPageList({
@@ -156,6 +156,7 @@ export function createPageList({
   async function drawThumbnail(card) {
     const page = card.page;
     const [width, height] = thumbnailSizes.large;
+    const release = retainExternalRasters(page.annotations);
     let canvas;
     card.pending = true;
     activeThumbnailRenders += 1;
@@ -186,6 +187,7 @@ export function createPageList({
         console.warn(error);
       }
     } finally {
+      release();
       if (canvas) canvas.width = canvas.height = 0;
       card.task = null;
       card.pending = false;
