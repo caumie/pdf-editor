@@ -24,6 +24,7 @@ async function openApp(page, url = app.href) {
 
 async function documentFile(name, { width = 240, password, field, script, invalidAnnots } = {}) {
   const doc = await pdfLib.PDFDocument.create();
+  doc.setTitle(name);
   const pdfPage = doc.addPage([width, 300]);
   pdfPage.drawText("Synthetic browser fixture", { x: 12, y: 255, size: 13 });
   if (field) {
@@ -157,6 +158,18 @@ for (const width of [1220, 320]) {
     assert.deepEqual(await heading.boundingBox(), before);
   });
 }
+
+test("読込を取り消して別の原稿を追加すると、新しいタイトルで保存する", async ({ page }) => {
+  await openApp(page);
+  await input(page).setInputFiles(await documentFile("A.pdf"));
+  await page.locator("#undo").click();
+  await expect(cards(page)).toHaveCount(0);
+  await input(page).setInputFiles(await documentFile("B.pdf"));
+  await download(page).click();
+  await expect(page.locator("#pdf-title")).toHaveValue("B.pdf");
+  const output = await pdfLib.PDFDocument.load((await save(page)).bytes);
+  assert.equal(output.getTitle(), "B.pdf");
+});
 
 test("対象範囲に応じて件数・自動備考・ファイル名と出力内容が一致する", async ({ page }) => {
   await openApp(page);

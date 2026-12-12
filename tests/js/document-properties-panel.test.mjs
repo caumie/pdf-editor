@@ -41,6 +41,8 @@ test("タイトルは最初のPDF、権限は全許可で初期化し、手入�
   const annotationPermission = ui["pdf-permissions"].children[pdfPermissionFields.findIndex(field => field.key === "annotating")].children[0];
   annotationPermission.checked = false; annotationPermission.dispatchEvent(new Event("change"));
   ui["pdf-title"].value = "自分で指定"; ui["pdf-author"].value = "自分の名前";
+  ui["pdf-title"].dispatchEvent(new Event("input"));
+  ui["pdf-author"].dispatchEvent(new Event("input"));
   sources.set(2, source("second.pdf")); panel.initializeSource(sources.get(2));
   pages([{ sourcePdfId: 2 }, { sourcePdfId: 1 }]); panel.update();
   assert.equal(panel.settings().title, "自分で指定"); assert.equal(panel.settings().author, "自分の名前");
@@ -144,6 +146,7 @@ test("対象ページによる自動備考の変化は未保存扱いにせず�
   pages([documentPages[0]]); panel.update();
   assert.equal(guard.hasChanges(), false);
   ui["pdf-title"].value = "edited";
+  ui["pdf-title"].dispatchEvent(new Event("input"));
   assert.equal(guard.hasChanges(), true);
   guard.markSaved();
   ui["pdf-notes"].value = "explicit notes";

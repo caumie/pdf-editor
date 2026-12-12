@@ -2149,7 +2149,7 @@ const { pdfGeneratorName } = _pdfEditorModule4;
 // 元文書の参照情報と、利用者が編集する出力設定を別に保持する。
 function createDocumentPropertiesUi(ui, sources, outputPages, available) {
   let baseline = null;
-  let notesEdited = false;
+  const edited = new Set();
   let outputVersions = null;
   const permissionInputs = new Map();
   const generatedFields = ["pdf-creation-date", "pdf-modification-date", "pdf-creator", "pdf-producer", "pdf-version"];
@@ -2170,12 +2170,17 @@ function createDocumentPropertiesUi(ui, sources, outputPages, available) {
     });
   }
 
+  function applyDefaults(source) {
+    baseline = source.properties;
+    const defaults = initialOutputProperties(source.properties);
+    for (const [key, id] of Object.entries(fields)) {
+      if (!edited.has(key)) ui[id].value = defaults[key];
+    }
+  }
+
   function initializeSource(source) {
     if (baseline) return;
-    baseline = { name: source.file.name, properties: structuredClone(source.properties) };
-    const defaults = initialOutputProperties(source.properties);
-    for (const [key, id] of Object.entries(fields)) ui[id].value = defaults[key];
-    for (const [key, input] of permissionInputs) input.checked = defaults.permissions[key];
+    applyDefaults(source);
     update();
   }
 
@@ -2208,11 +2213,13 @@ function createDocumentPropertiesUi(ui, sources, outputPages, available) {
     ui["pdf-user-password"].disabled = !enabled || !pdf || !toggle.checked;
     if (!baseline) return;
     const chosen = chosenSources();
-    if (!notesEdited) ui["pdf-notes"].value = mergedSourceNotes(baseline.properties.notes, ui["export-layout"].value === "combined" ? chosen : new Map());
+    // 履歴にしか残っていない原稿を出力情報の参照元にしない。
+    const first = chosen.values().next().value;
+    if (first && first.properties !== baseline) applyDefaults(first);
+    if (!edited.has("notes")) ui["pdf-notes"].value = mergedSourceNotes(baseline.notes, ui["export-layout"].value === "combined" ? chosen : new Map());
     const values = settings();
     const encrypt = pdfOutputNeedsEncryption(values);
     const versionLabel = outputVersions?.[encrypt ? "encrypted" : "plain"] ?? "未取得";
-    const first = [...chosen.values()][0];
     const creation = ui["export-layout"].value === "zip" && chosen.size > 1 ? "各元PDFの日時"
       : chosen.size === 1 ? pdfDateForDisplay(first?.properties.info.CreationDate) : "保存時に設定";
     const generated = [creation === "未設定" ? "保存時に設定" : creation, "<保存時に設定>", pdfGeneratorName, pdfGeneratorName, versionLabel];
@@ -2278,7 +2285,7 @@ function createDocumentPropertiesUi(ui, sources, outputPages, available) {
 
   function reset() {
     baseline = null;
-    notesEdited = false;
+    edited.clear();
     for (const id of [...Object.values(fields), ...generatedFields]) ui[id].value = "";
     for (const input of permissionInputs.values()) input.checked = true;
     ui["pdf-permission-details"].open = ui["pdf-metadata-details"].open = false;
@@ -2290,7 +2297,9 @@ function createDocumentPropertiesUi(ui, sources, outputPages, available) {
 
   ui["source-properties"].addEventListener("click", openProperties);
   ui["source-properties-close"].addEventListener("click", () => ui["source-properties-dialog"].close());
-  ui["pdf-notes"].addEventListener("input", () => { notesEdited = true; });
+  for (const [key, id] of Object.entries(fields)) {
+    ui[id].addEventListener("input", () => edited.add(key));
+  }
   // 折りたたんだ後の送信でも、標準の必須入力警告を入力欄に表示できるようにする。
   ui["pdf-user-password"].addEventListener("invalid", () => { ui["pdf-permission-details"].open = true; });
   ui["pdf-output-settings"].addEventListener("input", update);
@@ -2301,8 +2310,8 @@ function createDocumentPropertiesUi(ui, sources, outputPages, available) {
   reset();
   function revisionSettings() {
     const values = settings();
-    // 対象ページの選択だけで自動の結合元一覧が変わっても、未保存編集とはしない。
-    values.notes = notesEdited ? values.notes : null;
+    // 出力範囲の変更に伴う自動設定は編集に含めない。
+    for (const key of Object.keys(fields)) if (!edited.has(key)) values[key] = null;
     return values;
   }
   function setOutputVersions(versions) { outputVersions = { ...versions }; update(); }
