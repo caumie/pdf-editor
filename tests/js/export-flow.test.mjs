@@ -273,26 +273,6 @@ test("複数ブロックに分割したZIPは元のバイト列を復元でき�
   await runner(plan, { download: blob => { archive = blob; } });
   const files = fflate.unzipSync(new Uint8Array(await archive.arrayBuffer()));
   assert.deepEqual(files["large_01.pdf"], bytes);
-  await assert.rejects(runner({ ...plan, pages: Array(65535) }, { download: assert.fail }), /ファイル数/);
-});
-
-test("ZIPの累積サイズが上限に達したら不完全な出力を渡さない", async () => {
-  const runner = createExportRunner({
-    loadExportSourcePdfs: async () => new Map(),
-    assembleOutputPdf: async () => new Uint8Array([1]),
-  }, {
-    ZipPassThrough: fflate.ZipPassThrough,
-    Zip: class {
-      constructor(emit) { this.emit = emit; }
-      add() {
-        this.emit(null, new Uint8Array(32));
-        // 4 GiBを実際に確保せず、出力コールバックで累積サイズを検査する。
-        this.emit(null, { length: 0xffffffff - 32 });
-      }
-    },
-  });
-  const plan = { pages: [{}], sources: new Map(), name: "large", extension: "pdf", layout: "zip" };
-  await assert.rejects(runner(plan, { download: assert.fail }), /4 GiB/);
 });
 
 test("長辺と総画素数が旧上限を超えても指定寸法で描画し、実際の失敗時にCanvasを解放する", async () => {
