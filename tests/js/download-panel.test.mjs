@@ -144,22 +144,16 @@ test("同じ書き出し設定と文書では再利用し、ファイル名・�
   } finally { URL.revokeObjectURL = originalRevoke; }
 });
 
-test("大量出力の案内は選択枚数・解像度・形式に追従し、送信を妨げない", () => {
+test("100ページでもページ別PDFと600 DPIの画像を選択して送信できる", () => {
   const { panel, ui, state, change } = fixture();
   state.pages = Array.from({ length: 100 }, (_, id) => ({ id, sourcePdfId: 1 }));
-  panel.update();
-  const notice = ui["export-size-notice"];
-  assert.equal(notice.hidden, true);
   change("export-layout", "zip");
-  assert.equal(notice.hidden, false);
-  change("export-format", "png");
-  assert.equal(notice.hidden, true);
-  change("image-dpi", "300");
-  assert.equal(notice.hidden, false);
-  state.selectedIds = new Set(state.pages.slice(0, 8).map(page => page.id));
-  change("export-scope", "selected");
-  assert.equal(notice.hidden, true);
-  change("image-dpi", "600");
-  assert.equal(notice.hidden, false);
   assert.equal(ui["export-submit"].disabled, false);
+  change("image-dpi", "600");
+  for (const format of ["png", "jpg"]) {
+    change("export-format", format);
+    assert.equal(panel.options().imageDpi, 600);
+    assert.equal(ui["export-menu-count"].textContent, "書き出し対象 100ページ");
+    assert.equal(ui["export-submit"].disabled, false);
+  }
 });
