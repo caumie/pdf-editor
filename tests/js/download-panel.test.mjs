@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDownloadPanel } from "../../src/js/download-panel.mjs";
-import { createExportPlan } from "../../src/js/export-job.mjs";
+import { createExportPlan, sameExportPlan } from "../../src/js/export-job.mjs";
 
 class Control extends EventTarget {
   value = ""; hidden = false; disabled = false; options = [{}];
@@ -118,19 +118,21 @@ test("同じ書き出し設定と文書では再利用し、ファイル名・�
   const revoked = [];
   URL.revokeObjectURL = url => { revoked.push(url); originalRevoke(url); };
   try {
-    panel.save(plan(), new Blob(["first"]), "sample_edit.pdf");
+    const firstPlan = plan();
+    panel.save(firstPlan, new Blob(["first"]), "sample_edit.pdf");
     const firstUrl = downloads[0][0];
     assert.equal(panel.reuse(plan()), true);
     assert.deepEqual(downloads[1], [firstUrl, "sample_edit.pdf"]);
     assert.equal(panel.reuse({ ...plan(), name: "another" }), false);
-    assert.equal(panel.reuse({ ...plan(), layout: "zip" }), false);
+    assert.deepEqual(revoked, [firstUrl]);
+    assert.equal(sameExportPlan(firstPlan, { ...plan(), layout: "zip" }), false);
     settings.userPasswordEnabled = true;
     settings.userPassword = "different";
-    assert.equal(panel.reuse(plan()), false);
+    assert.equal(sameExportPlan(firstPlan, plan()), false);
     settings.userPasswordEnabled = false;
     settings.userPassword = "";
     state.pages[0] = { ...state.pages[0], addedRotation: 90 };
-    assert.equal(panel.reuse(plan()), false);
+    assert.equal(sameExportPlan(firstPlan, plan()), false);
     panel.save(plan(), new Blob(["second"]), "second.pdf");
     const secondUrl = downloads[2][0];
     assert.notEqual(firstUrl, secondUrl);
@@ -140,4 +142,24 @@ test("同じ書き出し設定と文書では再利用し、ファイル名・�
     assert.equal(panel.reuse(plan()), false);
     assert.equal(downloads.length, 3);
   } finally { URL.revokeObjectURL = originalRevoke; }
+});
+
+test("大量出力の案内は選択枚数・解像度・形式に追従し、送信を妨げない", () => {
+  const { panel, ui, state, change } = fixture();
+  state.pages = Array.from({ length: 100 }, (_, id) => ({ id, sourcePdfId: 1 }));
+  panel.update();
+  const notice = ui["export-size-notice"];
+  assert.equal(notice.hidden, true);
+  change("export-layout", "zip");
+  assert.equal(notice.hidden, false);
+  change("export-format", "png");
+  assert.equal(notice.hidden, true);
+  change("image-dpi", "300");
+  assert.equal(notice.hidden, false);
+  state.selectedIds = new Set(state.pages.slice(0, 8).map(page => page.id));
+  change("export-scope", "selected");
+  assert.equal(notice.hidden, true);
+  change("image-dpi", "600");
+  assert.equal(notice.hidden, false);
+  assert.equal(ui["export-submit"].disabled, false);
 });

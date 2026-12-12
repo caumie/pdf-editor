@@ -27,7 +27,7 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
   function update() {
     const { pages, selectedIds, sources, available } = context();
     const disabled = !available || !pages.length;
-    const { extension, layout, selectionOnly } = options();
+    const { extension, layout, selectionOnly, imageDpi } = options();
     const image = extension !== "pdf";
     const jpeg = extension === "jpg";
     const layoutInput = ui["export-layout"];
@@ -41,6 +41,14 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
     ui["jpeg-quality-field"].hidden = ui["jpeg-quality-label"].hidden = !jpeg;
     const targets = exportTargetPages(pages, selectedIds, selectionOnly);
     const count = targets.length;
+    // 描画負荷の目安。300 DPIの32ページ相当で案内し、出力は制限しない。
+    const large = image ? count * (imageDpi / 300) ** 2 >= 32 : layout === "zip" && count >= 100;
+    ui["export-size-notice"].hidden = !large;
+    ui["export-size-notice"].textContent = large
+      ? "メモリを多く使う可能性があります。" + (image
+        ? "対象ページを分けるか、解像度を下げると負荷を減らせます。"
+        : "対象ページを分けると負荷を減らせます。")
+      : "";
     const exportCount = "書き出し対象 " + count + "ページ";
     const exportMenuCount = ui["export-menu-count"];
     if (exportMenuCount.textContent !== exportCount) exportMenuCount.textContent = exportCount;
@@ -92,7 +100,12 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
   }
 
   function reuse(plan) {
-    if (!latestDownload || !sameExportPlan(latestDownload.plan, plan)) return false;
+    if (!latestDownload) return false;
+    if (!sameExportPlan(latestDownload.plan, plan)) {
+      // 次の生成中に前回のファイルと原稿を保持し続けない。
+      clearDownload();
+      return false;
+    }
     clickDownload();
     return true;
   }

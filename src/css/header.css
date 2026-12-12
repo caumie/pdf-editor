@@ -231,6 +231,14 @@
   background: var(--paper);
   color: var(--muted);
 }
+#export-size-notice {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fff3d6;
+  color: #684008;
+  font-size: 13px;
+}
 .export-buttons {
   display: flex;
   justify-content: flex-end;

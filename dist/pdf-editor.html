@@ -403,6 +403,14 @@ button.button.icon-button[aria-pressed="true"] {
   background: var(--paper);
   color: var(--muted);
 }
+#export-size-notice {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fff3d6;
+  color: #684008;
+  font-size: 13px;
+}
 .export-buttons {
   display: flex;
   justify-content: flex-end;
@@ -1630,6 +1638,7 @@ main {
               </div>
             </details>
           </section>
+          <p id="export-size-notice" role="status" hidden></p>
           <div class="export-buttons">
             <span class="count" id="export-menu-count">書き出し対象 0ページ</span>
             <button class="button primary" id="export-submit" type="submit" disabled>ダウンロード</button>
@@ -5325,10 +5334,16 @@ function exportPageName({ name, pages, extension }, index) {
 }
 
 async function createPageArchive(fflate, plan, createFile, report, signal) {
-  const chunks = [];
+  // fflate の通常ZIPの範囲内で出力する。巨大な結果を最後に再コピーしない。
+  const parts = [];
+  let totalBytes = 0;
   const archive = new fflate.Zip((error, chunk) => {
     if (error) throw error;
-    if (chunk.length) chunks.push(chunk);
+    totalBytes += chunk.length;
+    if (totalBytes >= 0xffffffff) {
+      throw new ExportSourceError("ZIPが4 GiBに達しました。対象ページを分けてください。");
+    }
+    if (chunk.length) parts.push(new Blob([chunk]));
   });
   for (const [index, page] of plan.pages.entries()) {
     signal?.throwIfAborted();
@@ -5344,12 +5359,19 @@ async function createPageArchive(fflate, plan, createFile, report, signal) {
     // PDF、JPEG、PNGはZIPにそのまま格納する。
     const entry = new fflate.ZipPassThrough(exportPageName(plan, index));
     archive.add(entry);
-    entry.push(new Uint8Array(await blob.arrayBuffer()), true);
+    // 画像やPDFが大きくても、作業用の配列は一度に1 MiBまでにする。
+    const blockSize = 1024 * 1024;
+    for (let offset = 0; offset < blob.size; offset += blockSize) {
+      const block = await blob.slice(offset, offset + blockSize).arrayBuffer();
+      signal?.throwIfAborted();
+      entry.push(new Uint8Array(block), offset + blockSize >= blob.size);
+    }
+    if (!blob.size) entry.push(new Uint8Array(), true);
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   signal?.throwIfAborted();
   archive.end();
-  return new Blob(chunks, { type: "application/zip" });
+  return new Blob(parts, { type: "application/zip" });
 }
 
 function createExportRunner(pdfExporter, fflate) {
@@ -5359,6 +5381,9 @@ function createExportRunner(pdfExporter, fflate) {
     const { signal } = output;
     signal?.throwIfAborted();
     const image = extension !== "pdf";
+    if (layout === "zip" && pages.length >= 0xffff) {
+      throw new ExportSourceError("ZIPのファイル数が上限に達します。対象ページを分けてください。");
+    }
     const inputPdfs = image ? null : await pdfExporter.loadExportSourcePdfs(sources);
     signal?.throwIfAborted();
     let lastYield = performance.now();
@@ -5431,7 +5456,7 @@ function createDownloadPanel(ui, properties, context, onSubmit) {
   function update() {
     const { pages, selectedIds, sources, available } = context();
     const disabled = !available || !pages.length;
-    const { extension, layout, selectionOnly } = options();
+    const { extension, layout, selectionOnly, imageDpi } = options();
     const image = extension !== "pdf";
     const jpeg = extension === "jpg";
     const layoutInput = ui["export-layout"];
@@ -5445,6 +5470,14 @@ function createDownloadPanel(ui, properties, context, onSubmit) {
     ui["jpeg-quality-field"].hidden = ui["jpeg-quality-label"].hidden = !jpeg;
     const targets = exportTargetPages(pages, selectedIds, selectionOnly);
     const count = targets.length;
+    // 描画負荷の目安。300 DPIの32ページ相当で案内し、出力は制限しない。
+    const large = image ? count * (imageDpi / 300) ** 2 >= 32 : layout === "zip" && count >= 100;
+    ui["export-size-notice"].hidden = !large;
+    ui["export-size-notice"].textContent = large
+      ? "メモリを多く使う可能性があります。" + (image
+        ? "対象ページを分けるか、解像度を下げると負荷を減らせます。"
+        : "対象ページを分けると負荷を減らせます。")
+      : "";
     const exportCount = "書き出し対象 " + count + "ページ";
     const exportMenuCount = ui["export-menu-count"];
     if (exportMenuCount.textContent !== exportCount) exportMenuCount.textContent = exportCount;
@@ -5496,7 +5529,12 @@ function createDownloadPanel(ui, properties, context, onSubmit) {
   }
 
   function reuse(plan) {
-    if (!latestDownload || !sameExportPlan(latestDownload.plan, plan)) return false;
+    if (!latestDownload) return false;
+    if (!sameExportPlan(latestDownload.plan, plan)) {
+      // 次の生成中に前回のファイルと原稿を保持し続けない。
+      clearDownload();
+      return false;
+    }
     clickDownload();
     return true;
   }

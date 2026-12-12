@@ -72,10 +72,16 @@ function exportPageName({ name, pages, extension }, index) {
 }
 
 async function createPageArchive(fflate, plan, createFile, report, signal) {
-  const chunks = [];
+  // fflate の通常ZIPの範囲内で出力する。巨大な結果を最後に再コピーしない。
+  const parts = [];
+  let totalBytes = 0;
   const archive = new fflate.Zip((error, chunk) => {
     if (error) throw error;
-    if (chunk.length) chunks.push(chunk);
+    totalBytes += chunk.length;
+    if (totalBytes >= 0xffffffff) {
+      throw new ExportSourceError("ZIPが4 GiBに達しました。対象ページを分けてください。");
+    }
+    if (chunk.length) parts.push(new Blob([chunk]));
   });
   for (const [index, page] of plan.pages.entries()) {
     signal?.throwIfAborted();
@@ -91,12 +97,19 @@ async function createPageArchive(fflate, plan, createFile, report, signal) {
     // PDF、JPEG、PNGはZIPにそのまま格納する。
     const entry = new fflate.ZipPassThrough(exportPageName(plan, index));
     archive.add(entry);
-    entry.push(new Uint8Array(await blob.arrayBuffer()), true);
+    // 画像やPDFが大きくても、作業用の配列は一度に1 MiBまでにする。
+    const blockSize = 1024 * 1024;
+    for (let offset = 0; offset < blob.size; offset += blockSize) {
+      const block = await blob.slice(offset, offset + blockSize).arrayBuffer();
+      signal?.throwIfAborted();
+      entry.push(new Uint8Array(block), offset + blockSize >= blob.size);
+    }
+    if (!blob.size) entry.push(new Uint8Array(), true);
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   signal?.throwIfAborted();
   archive.end();
-  return new Blob(chunks, { type: "application/zip" });
+  return new Blob(parts, { type: "application/zip" });
 }
 
 export function createExportRunner(pdfExporter, fflate) {
@@ -106,6 +119,9 @@ export function createExportRunner(pdfExporter, fflate) {
     const { signal } = output;
     signal?.throwIfAborted();
     const image = extension !== "pdf";
+    if (layout === "zip" && pages.length >= 0xffff) {
+      throw new ExportSourceError("ZIPのファイル数が上限に達します。対象ページを分けてください。");
+    }
     const inputPdfs = image ? null : await pdfExporter.loadExportSourcePdfs(sources);
     signal?.throwIfAborted();
     let lastYield = performance.now();
