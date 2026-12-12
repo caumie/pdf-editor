@@ -94,8 +94,10 @@ test("表示専用PDFの生成は元のAPと複数の筆跡を保持する", asy
   annotation.set(name("InkList"), doc.context.obj([[20, 30, 40, 50], [70, 40, 120, 60]]));
   const file = new Blob([await doc.save()]);
   const exporter = createPdfExporter(lib);
-  let appearanceBytes;
-  const restored = (await exporter.readSourceForEditing(file, reader(), bytes => { appearanceBytes = bytes; })).annotations;
+  let appearanceBytes, reads = 0;
+  const input = { arrayBuffer() { reads++; return file.arrayBuffer(); } };
+  const restored = (await exporter.readSourceForEditing(input, reader(), bytes => { appearanceBytes = bytes; })).annotations;
+  assert.equal(reads, 1, "外観の生成で元ファイルを再読込しない");
   assert.equal(restored.get(0)[0].annotation.appearancePageIndex, 0);
   const appearances = await PDFDocument.load(appearanceBytes);
   assert.equal(appearances.getPageCount(), 1);

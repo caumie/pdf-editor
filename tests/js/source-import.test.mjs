@@ -122,3 +122,20 @@ test("登録前に失敗した文書の描画タスクを解放し、後続の�
   assert.equal(c.documentHistory.pages.length, 1);
   assert.match(messages[0].message, /failed\.pdf/);
 });
+
+test("文書情報の取得中に注釈復元を開始し、両方が揃ってから登録する", async () => {
+  const { context: c } = fixture({});
+  let finish, editing = false;
+  c.readSourcePdfProperties = () => new Promise(resolve => { finish = resolve; });
+  c.pdfExporter.readSourceForEditing = async () => {
+    editing = true;
+    return { annotations: new Map(), unsupportedFeatures: [] };
+  };
+  const job = c.importDocumentFiles([{ name: "parallel.pdf" }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert(editing);
+  assert.equal(c.workspace.sourcePdfs.size, 0);
+  finish({ title: "title" });
+  await job;
+  assert.equal(c.workspace.sourcePdfs.get(1).properties.title, "title");
+});

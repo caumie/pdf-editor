@@ -117,7 +117,8 @@ export function createEditorFiles({
               continue;
             }
           }
-          source.properties = await readSourcePdfProperties(source.reader);
+          // PDF.jsの文書情報取得と、編集用の注釈復元は互いに独立している。
+          const properties = readSourcePdfProperties(source.reader);
           const sourcePdfId = workspace.nextSourcePdfId++;
           if (!source.image) {
             try {
@@ -133,6 +134,7 @@ export function createEditorFiles({
               errors.push(file.name + " — 書き込み情報を読み込めなかったため、注釈を編集できません。PDFの表示は続行します。");
             }
           }
+          source.properties = await properties;
           const sourcePages = [];
           for (let sourceIndex = 0; sourceIndex < source.reader.numPages; sourceIndex++) {
             const annotations = (source.restoredAnnotations?.get(sourceIndex) ?? [])

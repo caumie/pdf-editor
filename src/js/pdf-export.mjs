@@ -56,7 +56,7 @@ export function createPdfExporter(pdfLib) {
     }
     if (prepareExternal) {
       try {
-        const appearances = await externalCodec.appearancePdf(file, restored, password);
+        const appearances = await externalCodec.appearancePdf(source, restored);
         if (appearances) await prepareExternal(appearances.bytes, appearances.inkPreviews);
       } catch (error) {
         // 表示データを保てない注釈は、元のPDFの描画に残す。

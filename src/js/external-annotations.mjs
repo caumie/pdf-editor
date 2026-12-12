@@ -87,10 +87,10 @@ export function createExternalAnnotationCodec(pdfLib) {
     }
   }
 
-  async function appearancePdf(file, restored, password = "") {
+  async function appearancePdf(source, restored) {
     const entries = [...restored.values()].flat().filter(({ annotation }) => annotation.kind === "external" || annotation.originalAppearance);
     if (!entries.length) return null;
-    const source = await PDFDocument.load(await file.arrayBuffer(), { password, updateMetadata: false });
+    // 編集用に解析した文書を読み取り専用で共有し、外観だけを新しい文書に複製する。
     const output = await PDFDocument.create();
     const copier = PDFObjectCopier.for(source.context, output.context);
     const inkPreviews = new Map();
