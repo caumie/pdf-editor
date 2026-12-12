@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
-import { readSourcePdfProperties, initialOutputProperties, normalizePdfPermissions, validatePdfOutputSettings, mergedSourceNotes } from "../../src/js/pdf-properties.mjs";
+import { readSourcePdfProperties, initialOutputProperties, normalizePdfPermissions, validatePdfOutputSettings } from "../../src/js/pdf-properties.mjs";
 import { annotationLockMask, annotationSelectionLock, setAnnotationsLocked } from "../../src/js/annotation-locks.mjs";
 import { createPdfExporter } from "../../src/js/pdf-export.mjs";
 import { generatedPdfVersionLabel } from "../../src/js/pdf-document.mjs";
@@ -120,7 +120,7 @@ test("保護なし・権限のみ・閲覧用を別々に書き出し、閲覧�
   }
 });
 
-test("パスワード空欄は保護オン時のみ拒否し、出力設定と備考は書き出し開始時に固定する", () => {
+test("パスワード空欄は保護オン時のみ拒否し、出力設定は書き出し開始時に固定する", () => {
   assert.throws(() => validatePdfOutputSettings({ userPasswordEnabled: true, userPassword: "" }), /入力/);
   validatePdfOutputSettings({ userPasswordEnabled: false, userPassword: "" });
   assert.throws(() => validatePdfOutputSettings({ userPasswordEnabled: true, userPassword: "あ".repeat(43) }), /127/);
@@ -128,7 +128,6 @@ test("パスワード空欄は保護オン時のみ拒否し、出力設定と�
   const plan = createExportPlan([model(1)], new Set(), new Map(), { extension: "pdf", layout: "combined", customName: "test", pdfSettings: settings });
   settings.title = "後から変更"; settings.permissions.annotating = false;
   assert.equal(plan.pdfSettings.title, "最初"); assert.equal(plan.pdfSettings.permissions.annotating, true);
-  assert.equal(mergedSourceNotes("元の備考", new Map([[1, { file: { name: "first.pdf" } }], [2, { file: { name: "second.pdf" } }]])), "元の備考\n\n結合元PDF：\nfirst.pdf\nsecond.pdf");
 });
 
 

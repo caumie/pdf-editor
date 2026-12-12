@@ -171,7 +171,7 @@ test("読込を取り消して別の原稿を追加すると、新しいタイ�
   assert.equal(output.getTitle(), "B.pdf");
 });
 
-test("対象範囲に応じて件数・自動備考・ファイル名と出力内容が一致する", async ({ page }) => {
+test("対象範囲に応じて件数と出力内容が一致し、備考に原稿名を追加しない", async ({ page }) => {
   await openApp(page);
   await input(page).setInputFiles([
     await documentFile("A.pdf", { width: 100 }),
@@ -183,7 +183,11 @@ test("対象範囲に応じて件数・自動備考・ファイル名と出力�
   const count = page.locator("#export-menu-count");
   const notes = page.locator("#pdf-notes");
   await expect(count).toHaveText("書き出し対象 2ページ");
-  await expect(notes).toHaveValue("結合元PDF：\nA.pdf\nB.pdf");
+  await expect(notes).toHaveValue("");
+  const merged = await pdfLib.PDFDocument.load((await save(page)).bytes);
+  const info = merged.context.lookup(merged.context.trailerInfo.Info);
+  assert.equal(info.lookup(pdfLib.PDFName.of("Notes")).decodeText(), "");
+  await download(page).click();
   await page.locator("#export-scope").selectOption("selected");
   await expect(count).toHaveText("書き出し対象 1ページ");
   await expect(notes).toHaveValue("");

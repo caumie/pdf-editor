@@ -1,4 +1,4 @@
-import { pdfPermissionFields, initialOutputProperties, mergedSourceNotes, pdfOutputNeedsEncryption, pdfDateForDisplay } from "./pdf-properties.mjs";
+import { pdfPermissionFields, initialOutputProperties, pdfOutputNeedsEncryption, pdfDateForDisplay } from "./pdf-properties.mjs";
 import { pdfGeneratorName } from "./pdf-document.mjs";
 
 // 元文書の参照情報と、利用者が編集する出力設定を別に保持する。
@@ -71,7 +71,6 @@ export function createDocumentPropertiesUi(ui, sources, outputPages, available) 
     // 履歴にしか残っていない原稿を出力情報の参照元にしない。
     const first = chosen.values().next().value;
     if (first && first.properties !== baseline) applyDefaults(first);
-    if (!edited.has("notes")) ui["pdf-notes"].value = mergedSourceNotes(baseline.notes, ui["export-layout"].value === "combined" ? chosen : new Map());
     const values = settings();
     const encrypt = pdfOutputNeedsEncryption(values);
     const versionLabel = outputVersions?.[encrypt ? "encrypted" : "plain"] ?? "未取得";

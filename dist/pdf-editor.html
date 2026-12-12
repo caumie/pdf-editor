@@ -2004,15 +2004,8 @@ function normalizePdfPermissions(permissions) {
 function initialOutputProperties(properties) {
   return {
     title: properties.title, author: "", subject: properties.subject, keywords: properties.keywords,
-    notes: properties.notes, permissions: normalizePdfPermissions(null),
+    notes: "", permissions: normalizePdfPermissions(null),
   };
-}
-
-function mergedSourceNotes(base, sources) {
-  if (sources.size < 2) return base;
-  const entries = [...sources.values()];
-  const label = entries.some(source => source.image) ? "結合元ファイル" : "結合元PDF";
-  return [base, label + "：\n" + entries.map(source => source.file.name).join("\n")].filter(Boolean).join("\n\n");
 }
 
 function pdfOutputNeedsEncryption(settings) {
@@ -2051,7 +2044,7 @@ function pdfDateForDisplay(value) {
   return `${year}-${month}-${day} ${hour}:${minute}:${second}${zone ? " " + zone : "（タイムゾーン未指定）"}`;
 }
 
-return { pdfPermissionFields, readSourcePdfProperties, normalizePdfPermissions, initialOutputProperties, mergedSourceNotes, pdfOutputNeedsEncryption, validatePdfOutputSettings, applyPdfOutputSecurity, pdfDateForDisplay };
+return { pdfPermissionFields, readSourcePdfProperties, normalizePdfPermissions, initialOutputProperties, pdfOutputNeedsEncryption, validatePdfOutputSettings, applyPdfOutputSecurity, pdfDateForDisplay };
 })();
 
 // src/js/pdf-document.mjs
@@ -2143,7 +2136,7 @@ return { pdfGeneratorName, generatedPdfVersionLabel, initializeGeneratedPdf, cop
 
 // src/js/document-properties-panel.mjs
 const _pdfEditorModule5 = (() => {
-const { pdfPermissionFields, initialOutputProperties, mergedSourceNotes, pdfOutputNeedsEncryption, pdfDateForDisplay } = _pdfEditorModule3;
+const { pdfPermissionFields, initialOutputProperties, pdfOutputNeedsEncryption, pdfDateForDisplay } = _pdfEditorModule3;
 const { pdfGeneratorName } = _pdfEditorModule4;
 
 // 元文書の参照情報と、利用者が編集する出力設定を別に保持する。
@@ -2216,7 +2209,6 @@ function createDocumentPropertiesUi(ui, sources, outputPages, available) {
     // 履歴にしか残っていない原稿を出力情報の参照元にしない。
     const first = chosen.values().next().value;
     if (first && first.properties !== baseline) applyDefaults(first);
-    if (!edited.has("notes")) ui["pdf-notes"].value = mergedSourceNotes(baseline.notes, ui["export-layout"].value === "combined" ? chosen : new Map());
     const values = settings();
     const encrypt = pdfOutputNeedsEncryption(values);
     const versionLabel = outputVersions?.[encrypt ? "encrypted" : "plain"] ?? "未取得";

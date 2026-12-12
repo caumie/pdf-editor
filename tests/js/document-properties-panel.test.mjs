@@ -46,12 +46,12 @@ test("タイトルは最初のPDF、権限は全許可で初期化し、手入�
   sources.set(2, source("second.pdf")); panel.initializeSource(sources.get(2));
   pages([{ sourcePdfId: 2 }, { sourcePdfId: 1 }]); panel.update();
   assert.equal(panel.settings().title, "自分で指定"); assert.equal(panel.settings().author, "自分の名前");
-  assert.equal(panel.settings().notes, "元の備考\n\n結合元PDF：\nfirst.pdf\nsecond.pdf");
+  assert.equal(panel.settings().notes, "");
   sources.delete(1); pages([{ sourcePdfId: 2 }]); panel.update();
   assert.equal(panel.settings().title, "自分で指定"); assert.equal(panel.settings().permissions.annotating, false);
 });
 
-test("備考を編集した後は自動生成で上書きせず、パスワードはオフで無視・解除時に消去する", () => {
+test("手入力の備考を原稿追加後も保持し、パスワードはオフで無視・解除時に消去する", () => {
   const { panel, ui, sources, source, pages } = fixture();
   ui["pdf-notes"].value = "任意の備考"; ui["pdf-notes"].dispatchEvent(new Event("input"));
   sources.set(2, source("second.pdf")); pages([{ sourcePdfId: 1 }, { sourcePdfId: 2 }]); panel.update();
@@ -137,7 +137,7 @@ test("プロパティと権限の展開状態は通常更新で変わらず、�
   assert.equal(panel.settings().userPassword, "keep");
 });
 
-test("対象ページによる自動備考の変化は未保存扱いにせず、手入力のプロパティ変更は検出する", () => {
+test("対象ページによる自動設定の変化は未保存扱いにせず、手入力のプロパティ変更は検出する", () => {
   const { panel, ui, sources, source, pages } = fixture();
   sources.set(2, source("second.pdf"));
   const documentPages = [{ sourcePdfId: 1 }, { sourcePdfId: 2 }];

@@ -35,15 +35,8 @@ export function normalizePdfPermissions(permissions) {
 export function initialOutputProperties(properties) {
   return {
     title: properties.title, author: "", subject: properties.subject, keywords: properties.keywords,
-    notes: properties.notes, permissions: normalizePdfPermissions(null),
+    notes: "", permissions: normalizePdfPermissions(null),
   };
-}
-
-export function mergedSourceNotes(base, sources) {
-  if (sources.size < 2) return base;
-  const entries = [...sources.values()];
-  const label = entries.some(source => source.image) ? "結合元ファイル" : "結合元PDF";
-  return [base, label + "：\n" + entries.map(source => source.file.name).join("\n")].filter(Boolean).join("\n\n");
 }
 
 export function pdfOutputNeedsEncryption(settings) {
