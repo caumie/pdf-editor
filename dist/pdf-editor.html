@@ -5130,7 +5130,8 @@ function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, maxHeight,
   const rotations = sourcePages.map((page, index) => page && normalizeRotation(page.rotate + addedRotations[index]));
   const sizes = sourcePages.map((page, index) => page?.getViewport({ scale: 1, rotation: rotations[index] }) ?? null);
   const layout = fitPreviewPages(sizes, maxWidth, maxHeight, zoom, direction);
-  const ratio = cappedRasterScale(layout, previewPixelRatio());
+  // 下地は3ページ前まで残す。表示領域の精細描画には従来の上限を使う。
+  const ratio = cappedRasterScale(layout, previewPixelRatio(), 4_000_000);
   const entries = [];
   try {
     for (const [index, page] of sourcePages.entries()) {
@@ -5170,8 +5171,8 @@ function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, maxHeight,
   return { width: layout.width, height: layout.height, entries, task };
 }
 
-function cappedRasterScale({ width, height }, requestedScale) {
-  return Math.min(requestedScale, 8192 / Math.max(width, height), Math.sqrt(14_000_000 / (width * height)));
+function cappedRasterScale({ width, height }, requestedScale, maxPixels = 14_000_000) {
+  return Math.min(requestedScale, 8192 / Math.max(width, height), Math.sqrt(maxPixels / (width * height)));
 }
 
 function previewPixelRatio() {
@@ -6529,7 +6530,7 @@ return { createPageList };
 // src/js/preview-cache.mjs
 const _pdfEditorModule35 = (() => {
 // 表示済みの下地と精細領域だけを保持する。位置と倍率は常に移動元から引き継ぐ。
-function createPreviewCache(byteLimit = 224 * 1024 * 1024) {
+function createPreviewCache(byteLimit = 128 * 1024 * 1024) {
   const recent = new Map();
   let current;
 
@@ -6550,13 +6551,28 @@ function createPreviewCache(byteLimit = 224 * 1024 * 1024) {
     for (const entry of entries) if (entry) delete entry.task;
     current = { id, key, entries };
     const live = new Set(pages.map(page => page.id));
-    let bytes = 0;
-    for (const [pageId, view] of [...recent].reverse()) {
-      const size = canvases(view).reduce((sum, canvas) => sum + canvas.width * canvas.height * 4, 0);
-      if (!live.has(pageId) || bytes + size > byteLimit) discard(pageId);
-      else bytes += size;
-    }
+    for (const pageId of recent.keys()) if (!live.has(pageId)) discard(pageId);
     while (recent.size > 3) discard(recent.keys().next().value);
+
+    // 画面が大きくても3ページの下地を優先し、古い精細画像から間引く。
+    const bytes = canvas => canvas.width * canvas.height * 4;
+    let remaining = byteLimit;
+    for (const [pageId, view] of [...recent].reverse()) {
+      const size = view.entries.reduce((sum, entry) => sum + (entry ? bytes(entry.canvas) : 0), 0);
+      if (size > remaining) discard(pageId);
+      else remaining -= size;
+    }
+    for (const view of [...recent.values()].reverse()) {
+      for (const entry of view.entries) {
+        if (!entry?.detail) continue;
+        const size = bytes(entry.detail.canvas);
+        if (size <= remaining) remaining -= size;
+        else {
+          entry.detail.canvas.width = entry.detail.canvas.height = 0;
+          entry.detail = null;
+        }
+      }
+    }
   }
 
   function clear() {
@@ -7156,7 +7172,7 @@ function createPreviewController({
       ui["preview-sheet"].hidden = false; ui["preview-message"].hidden = true;
       layoutPreviewPage(zoom, anchor, pagePosition);
       // 倍率確定を待った後は、精細表示のために再び待機しない。
-      if (samePage && cached) previewDetail.refine();
+      previewDetail.refine();
       preview.pendingPagePosition = null;
       preview.centerOnRender = false;
       refreshHighlightTextLayer();

@@ -1,5 +1,5 @@
 // 表示済みの下地と精細領域だけを保持する。位置と倍率は常に移動元から引き継ぐ。
-export function createPreviewCache(byteLimit = 224 * 1024 * 1024) {
+export function createPreviewCache(byteLimit = 128 * 1024 * 1024) {
   const recent = new Map();
   let current;
 
@@ -20,13 +20,28 @@ export function createPreviewCache(byteLimit = 224 * 1024 * 1024) {
     for (const entry of entries) if (entry) delete entry.task;
     current = { id, key, entries };
     const live = new Set(pages.map(page => page.id));
-    let bytes = 0;
-    for (const [pageId, view] of [...recent].reverse()) {
-      const size = canvases(view).reduce((sum, canvas) => sum + canvas.width * canvas.height * 4, 0);
-      if (!live.has(pageId) || bytes + size > byteLimit) discard(pageId);
-      else bytes += size;
-    }
+    for (const pageId of recent.keys()) if (!live.has(pageId)) discard(pageId);
     while (recent.size > 3) discard(recent.keys().next().value);
+
+    // 画面が大きくても3ページの下地を優先し、古い精細画像から間引く。
+    const bytes = canvas => canvas.width * canvas.height * 4;
+    let remaining = byteLimit;
+    for (const [pageId, view] of [...recent].reverse()) {
+      const size = view.entries.reduce((sum, entry) => sum + (entry ? bytes(entry.canvas) : 0), 0);
+      if (size > remaining) discard(pageId);
+      else remaining -= size;
+    }
+    for (const view of [...recent.values()].reverse()) {
+      for (const entry of view.entries) {
+        if (!entry?.detail) continue;
+        const size = bytes(entry.detail.canvas);
+        if (size <= remaining) remaining -= size;
+        else {
+          entry.detail.canvas.width = entry.detail.canvas.height = 0;
+          entry.detail = null;
+        }
+      }
+    }
   }
 
   function clear() {

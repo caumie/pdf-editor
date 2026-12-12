@@ -195,7 +195,7 @@ export function createPreviewController({
       ui["preview-sheet"].hidden = false; ui["preview-message"].hidden = true;
       layoutPreviewPage(zoom, anchor, pagePosition);
       // 倍率確定を待った後は、精細表示のために再び待機しない。
-      if (samePage && cached) previewDetail.refine();
+      previewDetail.refine();
       preview.pendingPagePosition = null;
       preview.centerOnRender = false;
       refreshHighlightTextLayer();

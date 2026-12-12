@@ -25,3 +25,15 @@ test("直前のページでも保持容量を超える画像を残さない", ()
   cache.activate("b", "key", [], pages);
   assert.equal(cache.lookup("a", "key"), null);
 });
+
+test("大画面で精細画像が容量を超えても直前3ページの下地は残す", () => {
+  const cache = createPreviewCache(16);
+  const pages = Array.from("abcd", id => ({ id }));
+  for (const page of pages) {
+    cache.activate(page.id, "key", [{ canvas: { width: 1, height: 1 },
+      detail: { canvas: { width: 1, height: 1 } } }], pages);
+  }
+  for (const id of "abc") assert.equal(cache.lookup(id, "key")[0].canvas.width, 1);
+  assert.equal(cache.lookup("a", "key")[0].detail, null);
+  assert.equal(cache.lookup("c", "key")[0].detail.canvas.width, 1);
+});

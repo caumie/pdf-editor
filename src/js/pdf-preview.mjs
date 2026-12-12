@@ -36,7 +36,8 @@ export function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, max
   const rotations = sourcePages.map((page, index) => page && normalizeRotation(page.rotate + addedRotations[index]));
   const sizes = sourcePages.map((page, index) => page?.getViewport({ scale: 1, rotation: rotations[index] }) ?? null);
   const layout = fitPreviewPages(sizes, maxWidth, maxHeight, zoom, direction);
-  const ratio = cappedRasterScale(layout, previewPixelRatio());
+  // 下地は3ページ前まで残す。表示領域の精細描画には従来の上限を使う。
+  const ratio = cappedRasterScale(layout, previewPixelRatio(), 4_000_000);
   const entries = [];
   try {
     for (const [index, page] of sourcePages.entries()) {
@@ -76,8 +77,8 @@ export function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, max
   return { width: layout.width, height: layout.height, entries, task };
 }
 
-export function cappedRasterScale({ width, height }, requestedScale) {
-  return Math.min(requestedScale, 8192 / Math.max(width, height), Math.sqrt(14_000_000 / (width * height)));
+export function cappedRasterScale({ width, height }, requestedScale, maxPixels = 14_000_000) {
+  return Math.min(requestedScale, 8192 / Math.max(width, height), Math.sqrt(maxPixels / (width * height)));
 }
 
 export function previewPixelRatio() {
