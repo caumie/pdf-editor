@@ -61,12 +61,10 @@
             <label for="image-dpi" id="image-dpi-label" hidden>画像の解像度</label>
             <select id="image-dpi" disabled hidden>
               <option value="150" selected>150 DPI</option>
+              <option value="200">200 DPI</option>
               <option value="300">300 DPI</option>
               <option value="600">600 DPI</option>
-              <option value="custom">数値を指定</option>
             </select>
-            <label for="custom-dpi" id="custom-dpi-label" hidden>解像度（DPI）</label>
-            <input id="custom-dpi" type="number" min="1" step="1" value="300" inputmode="numeric" required disabled hidden>
             <label for="jpeg-quality" id="jpeg-quality-label" hidden>JPEG画質</label>
             <div class="jpeg-quality-field" id="jpeg-quality-field" hidden>
               <input id="jpeg-quality" type="range" min="0" max="100" step="1" value="92" aria-valuetext="92%" disabled>

@@ -10,8 +10,6 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
   let pdfLayout = "combined";
   const form = ui["export-form"];
   const quality = ui["jpeg-quality"];
-  const dpi = ui["image-dpi"];
-  const customDpi = ui["custom-dpi"];
   let latestDownload = null;
 
   function options() {
@@ -20,7 +18,7 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
       extension, layout: extension === "pdf" ? pdfLayout : "zip",
       selectionOnly: isSelectionOnly(ui),
       customName: ui["output-name"].value,
-      imageDpi: Number(dpi.value === "custom" ? customDpi.value : dpi.value),
+      imageDpi: Number(ui["image-dpi"].value),
       jpegQuality: Number(quality.value),
       pdfSettings: properties.settings(),
     };
@@ -37,13 +35,8 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
     layoutInput.value = layout;
     ui["export-menu-toggle"].disabled = disabled;
     for (const id of ["output-name", "export-format", "export-scope", "export-layout"]) ui[id].disabled = disabled;
-    dpi.disabled = disabled || !image;
-    dpi.hidden = ui["image-dpi-label"].hidden = !image;
-    const custom = image && dpi.value === "custom";
-    customDpi.hidden = ui["custom-dpi-label"].hidden = !custom;
-    customDpi.disabled = disabled || !custom;
-    // JFIFの密度欄は16ビット、PNGのpHYsは1メートルあたりの画素数を32ビットで格納する。
-    customDpi.max = String(jpeg ? 0xffff : Math.floor(0xffffffff * 0.0254));
+    ui["image-dpi"].disabled = disabled || !image;
+    ui["image-dpi"].hidden = ui["image-dpi-label"].hidden = !image;
     quality.disabled = disabled || !jpeg;
     ui["jpeg-quality-field"].hidden = ui["jpeg-quality-label"].hidden = !jpeg;
     const targets = exportTargetPages(pages, selectedIds, selectionOnly);
@@ -143,8 +136,7 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
     ui["export-scope"].value = "all";
     ui["export-format"].value = "pdf";
     ui["export-layout"].value = pdfLayout = "combined";
-    dpi.value = "150";
-    customDpi.value = "300";
+    ui["image-dpi"].value = "150";
     quality.value = quality.defaultValue;
     updateQualityLabel();
   }
@@ -155,7 +147,6 @@ export function createDownloadPanel(ui, properties, context, onSubmit) {
     quality.setAttribute("aria-valuetext", label);
   }
 
-  customDpi.addEventListener("input", update);
   quality.addEventListener("input", updateQualityLabel);
   ui["export-menu-toggle"].addEventListener("click", () => setOpen(form.hidden, true));
   form.addEventListener("change", event => {

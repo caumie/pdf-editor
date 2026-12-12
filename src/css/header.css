@@ -201,7 +201,7 @@
   margin-block: 10px;
   font-size: 13px;
 }
-.export-fields select, .export-fields input[type="text"], #custom-dpi {
+.export-fields select, .export-fields input[type="text"] {
   min-width: 0;
   min-height: var(--control-height);
   padding: 5px 8px;

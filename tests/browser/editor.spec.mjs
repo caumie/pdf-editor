@@ -393,7 +393,7 @@ test("長辺が16,384画素を超えるPNG・JPEGを指定した寸法で保存�
   }
 });
 
-test("プリセット以外のDPIを指定し、PNG・JPEGの寸法と解像度を一致させる", async ({ page }) => {
+test("解像度は4段階から選び、PNG・JPEGとも200 DPIで指定どおりに保存する", async ({ page }) => {
   await openApp(page);
   const doc = await pdfLib.PDFDocument.create();
   doc.addPage([72, 36]);
@@ -401,13 +401,14 @@ test("プリセット以外のDPIを指定し、PNG・JPEGの寸法と解像度�
   for (const format of ["png", "jpg"]) {
     await download(page).click();
     await page.locator("#export-format").selectOption(format);
-    await page.locator("#image-dpi").selectOption("custom");
-    await page.locator("#custom-dpi").fill("1200");
+    const dpi = page.locator("#image-dpi");
+    await expect(dpi.locator("option")).toHaveText(["150 DPI", "200 DPI", "300 DPI", "600 DPI"]);
+    await dpi.selectOption("200");
     const result = await save(page);
     const bytes = Buffer.from(Object.values(fflate.unzipSync(result.bytes))[0]);
     const bitmap = await loadImage(bytes);
-    assert.deepEqual([bitmap.width, bitmap.height], [1200, 600]);
-    if (format === "png") assert.equal(bytes.readUInt32BE(bytes.indexOf("pHYs") + 4), Math.round(1200 / 0.0254));
-    else assert.equal(bytes.readUInt16BE(14), 1200);
+    assert.deepEqual([bitmap.width, bitmap.height], [200, 100]);
+    if (format === "png") assert.equal(bytes.readUInt32BE(bytes.indexOf("pHYs") + 4), Math.round(200 / 0.0254));
+    else assert.equal(bytes.readUInt16BE(14), 200);
   }
 });
