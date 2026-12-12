@@ -1,3 +1,4 @@
+import { createPreviewCache } from "../../src/js/preview-cache.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { runInContext } from "node:vm";
@@ -29,7 +30,9 @@ export function installEditorHandler(context, name) {
   context.files ??= state;
   context.list ??= state;
   context.previewUi ??= state;
-  context.previewDetail ??= { clear() {}, setPages() {}, schedule() {} };
+  context.previewCache ??= createPreviewCache();
+  context.previewPixelRatio ??= () => 1;
+  context.previewDetail ??= { detach() {}, clear() {}, setPages() {}, schedule() {} };
   context.tools ??= state;
   context.focusPageCard ??= id => context.thumbnailCards?.get(id)?.pick.focus({ preventScroll: true });
   runInContext(editorHandlerSource(name), context);

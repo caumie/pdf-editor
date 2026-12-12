@@ -5076,7 +5076,7 @@ function renderPdfThumbnail(sourcePage, addedRotation, maxWidth, maxHeight, zoom
   return renderPageCanvas(sourcePage, viewport, ratio);
 }
 
-function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, maxHeight, zoom = 1, direction = "left") {
+function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, maxHeight, zoom = 1, direction = "left", cached = null) {
   const rotations = sourcePages.map((page, index) => page && normalizeRotation(page.rotate + addedRotations[index]));
   const sizes = sourcePages.map((page, index) => page?.getViewport({ scale: 1, rotation: rotations[index] }) ?? null);
   const layout = fitPreviewPages(sizes, maxWidth, maxHeight, zoom, direction);
@@ -5085,18 +5085,23 @@ function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, maxHeight,
   try {
     for (const [index, page] of sourcePages.entries()) {
       if (!page) { entries.push(null); continue; }
+      const previous = cached?.[index];
+      if (previous && previous.sourcePage === page) {
+        entries.push(previous);
+        continue;
+      }
       const viewport = page.getViewport({ scale: layout.scale, rotation: rotations[index] });
       entries.push({ ...renderPageCanvas(page, viewport, ratio), ...layout.boxes[index], sourcePage: page, ratio });
     }
   } catch (error) {
     // 途中で描画開始に失敗しても、先に開始したページを残さない。
     for (const entry of entries.filter(Boolean)) {
-      entry.task.promise.catch(() => {});
-      entry.task.cancel();
+      entry.task?.promise.catch(() => {});
+      entry.task?.cancel();
     }
     throw error;
   }
-  const tasks = entries.filter(Boolean).map(entry => entry.task);
+  const tasks = entries.filter(Boolean).map(entry => entry.task).filter(Boolean);
   let cancelled = false;
   const cancel = () => {
     if (cancelled) return;
@@ -6459,8 +6464,57 @@ function createPageList({
 return { createPageList };
 })();
 
-// src/js/preview-view.mjs
+// src/js/preview-cache.mjs
 const _pdfEditorModule35 = (() => {
+// 表示済みの下地と精細領域だけを保持する。位置と倍率は常に移動元から引き継ぐ。
+function createPreviewCache(byteLimit = 224 * 1024 * 1024) {
+  const recent = new Map();
+  let current;
+
+  function canvases(view) {
+    return view.entries.flatMap(entry => entry ? [entry.canvas, entry.detail?.canvas].filter(Boolean) : []);
+  }
+
+  function discard(id) {
+    const view = recent.get(id);
+    recent.delete(id);
+    for (const canvas of canvases(view)) canvas.width = canvas.height = 0;
+  }
+
+  function activate(id, key, entries, pages) {
+    // 到着先を先に取り出す。3ページ前への移動でその画像を追い出さない。
+    recent.delete(id);
+    if (current && current.id !== id) recent.set(current.id, current);
+    for (const entry of entries) if (entry) delete entry.task;
+    current = { id, key, entries };
+    const live = new Set(pages.map(page => page.id));
+    let bytes = 0;
+    for (const [pageId, view] of [...recent].reverse()) {
+      const size = canvases(view).reduce((sum, canvas) => sum + canvas.width * canvas.height * 4, 0);
+      if (!live.has(pageId) || bytes + size > byteLimit) discard(pageId);
+      else bytes += size;
+    }
+    while (recent.size > 3) discard(recent.keys().next().value);
+  }
+
+  function clear() {
+    for (const id of recent.keys()) discard(id);
+    current = null;
+  }
+
+  function lookup(id, key) {
+    const view = current?.id === id ? current : recent.get(id);
+    return view?.key === key ? view.entries : null;
+  }
+
+  return { activate, clear, lookup };
+}
+
+return { createPreviewCache };
+})();
+
+// src/js/preview-view.mjs
+const _pdfEditorModule36 = (() => {
 const { drawAnnotationsOnCanvas } = _pdfEditorModule17;
 
 // 描画済みPDFと注釈をDOMへ配置する。編集対象の変更は呼び出し元へ委ねる。
@@ -6516,7 +6570,7 @@ return { mountPreviewPages };
 })();
 
 // src/js/preview-gestures.mjs
-const _pdfEditorModule36 = (() => {
+const _pdfEditorModule37 = (() => {
 // 2本指操作はツールから独立させる。残った1本指を描画操作へ戻さず、全指が離れるまで扱う。
 function bindPreviewTouchGestures(stage, { canStart, start, move, end }) {
   const touches = new Map();
@@ -6597,7 +6651,7 @@ return { bindPreviewTouchGestures };
 })();
 
 // src/js/pane-separator.mjs
-const _pdfEditorModule37 = (() => {
+const _pdfEditorModule38 = (() => {
 const { editorSettingKey } = _pdfEditorModule1;
 
 const paneWidthStorageKey = editorSettingKey("pane-width");
@@ -6674,7 +6728,7 @@ return { bindPaneSeparator };
 })();
 
 // src/js/preview-detail.mjs
-const _pdfEditorModule38 = (() => {
+const _pdfEditorModule39 = (() => {
 const { cappedRasterScale, previewPixelRatio, renderPdfPreviewRegion } = _pdfEditorModule26;
 const { drawAnnotationsOnCanvas } = _pdfEditorModule17;
 
@@ -6729,9 +6783,26 @@ function createPreviewDetail(stage, canRefine) {
     pages = [];
   }
 
+  function detach() {
+    for (const page of pages) {
+      if (!page.displayed) continue;
+      page.displayed.canvas.remove();
+      page.entry.detail = page.displayed;
+      page.displayed = null;
+    }
+    clear();
+  }
+
   function setPages(layers) {
     clear();
-    pages = layers.map(layer => ({ ...layer, pending: null, displayed: null }));
+    pages = layers.map(layer => {
+      const displayed = layer.entry.detail ?? null;
+      if (displayed) {
+        layer.entry.detail = null;
+        layer.layer.append(displayed.canvas);
+      }
+      return { ...layer, pending: null, displayed };
+    });
   }
 
   async function refinePage(page, stageBounds, requestedRatio) {
@@ -6794,22 +6865,23 @@ function createPreviewDetail(stage, canRefine) {
     timer = setTimeout(refine, settleDelayMs);
   }
 
-  return { clear, setPages, schedule };
+  return { clear, detach, setPages, schedule };
 }
 
 return { createPreviewDetail };
 })();
 
 // src/js/preview-controller.mjs
-const _pdfEditorModule39 = (() => {
+const _pdfEditorModule40 = (() => {
 const { adjacentPreviewIndex, previewPageIndexes } = _pdfEditorModule25;
-const { renderPdfPreviewPages } = _pdfEditorModule26;
-const { mountPreviewPages } = _pdfEditorModule35;
+const { createPreviewCache } = _pdfEditorModule35;
+const { renderPdfPreviewPages, previewPixelRatio } = _pdfEditorModule26;
+const { mountPreviewPages } = _pdfEditorModule36;
 const { clientToPdfPoint } = _pdfEditorModule19;
 const { clampPreviewZoom, previewZoomLimits, saveViewPreferences } = _pdfEditorModule2;
-const { bindPreviewTouchGestures } = _pdfEditorModule36;
-const { bindPaneSeparator } = _pdfEditorModule37;
-const { createPreviewDetail } = _pdfEditorModule38;
+const { bindPreviewTouchGestures } = _pdfEditorModule37;
+const { bindPaneSeparator } = _pdfEditorModule38;
+const { createPreviewDetail } = _pdfEditorModule39;
 
 function createPreviewController({
   annotationEditor,
@@ -6841,6 +6913,7 @@ function createPreviewController({
   workspace,
   workspaceAvailable,
 }) {
+  const previewCache = createPreviewCache();
   const previewDetail = createPreviewDetail(previewStage, () =>
     preview.bitmap?.rasterZoom === preview.requestedZoom && preview.bitmap.displayZoom === preview.requestedZoom);
   const previewAnnotationVersions = new WeakMap();
@@ -6888,6 +6961,7 @@ function createPreviewController({
 
   function replacePreviewRender(key) {
     if (key === null) {
+      previewCache.clear();
       previewDetail.clear();
       preview.pendingPagePosition = null;
     }
@@ -6921,7 +6995,7 @@ function createPreviewController({
         : previewAnnotationVersions.get(model.annotations);
       return [model.id, model.addedRotation, annotationVersion].join(":");
     });
-    const key = page ? [page.id, ...revisions, previewDisplay.mode, previewDisplay.cover, previewDisplay.direction, width, height, zoom].join("/") : "empty";
+    const key = page ? [page.id, ...revisions, previewDisplay.mode, previewDisplay.cover, previewDisplay.direction, width, height, zoom, previewPixelRatio()].join("/") : "empty";
     if (preview.renderKey === key) {
       if (preview.centerOnRender) { centerPreview(); preview.centerOnRender = false; }
       drawPreviewAnnotations(); return;
@@ -6931,7 +7005,7 @@ function createPreviewController({
       // 描画中にさらにページを送っても、最後に表示していた位置を引き継ぐ。
       if (!page || preview.centerOnRender) preview.pendingPagePosition = null;
       else if (preview.bitmap) preview.pendingPagePosition = capturePagePosition();
-      previewDetail.clear();
+      previewDetail.detach();
       interaction.previewTouches?.reset();
       preview.bitmap = null;
       preview.stampTargets = [];
@@ -6942,7 +7016,7 @@ function createPreviewController({
       ui["preview-sheet"].hidden = true;
       showPreviewMessage(page ? "ページを描画中…" : "ページを選ぶと表示されます。");
     }
-    if (!page) return;
+    if (!page) { previewCache.clear(); return; }
     preview.rendering = true;
     try {
       // ページ移動や倍率変更が待機中に起きる。新しい表示を古い非同期結果で上書きしない。
@@ -6950,8 +7024,9 @@ function createPreviewController({
       if (version !== preview.renderVersion) return;
       await Promise.all(models.filter(Boolean).map(model => workspace.sourcePdfs.get(model.sourcePdfId).externalRenderer?.prepare(model.annotations, Math.max(3, zoom * 2))));
       if (version !== preview.renderVersion) return;
+      const cached = previewCache.lookup(page.id, key);
       const rendered = renderPdfPreviewPages(sourcePages, models.map(model => model?.addedRotation ?? 0),
-        width, height, zoom, previewDisplay.direction);
+        width, height, zoom, previewDisplay.direction, cached);
       preview.renderTask = rendered.task;
       await rendered.task.promise;
       if (version !== preview.renderVersion) return;
@@ -6979,6 +7054,7 @@ function createPreviewController({
           goToPreview(documentHistory.pages.findIndex(page => page.id === model.id));
         });
       preview.stampTargets = pageLayers;
+      previewCache.activate(page.id, key, rendered.entries, documentHistory.pages);
       previewDetail.setPages(pageLayers);
       ui["preview-sheet"].hidden = false; ui["preview-message"].hidden = true;
       layoutPreviewPage(zoom, anchor, pagePosition);
@@ -7451,7 +7527,7 @@ return { createPreviewController };
 })();
 
 // src/js/annotation-interaction.mjs
-const _pdfEditorModule40 = (() => {
+const _pdfEditorModule41 = (() => {
 const { isTextAnnotation, annotationBounds, annotationHandles, translateAnnotation, resizeExternalAnnotation, annotationFillOpacity, textAnnotationPadding, lineArrowPoints } = _pdfEditorModule17;
 
 function pointInBounds([x, y], bounds, margin = 0) {
@@ -7617,7 +7693,7 @@ return { pointInBounds, annotationsInSelectionBox, findAnnotationHandle, annotat
 })();
 
 // src/js/annotation-layout.mjs
-const _pdfEditorModule41 = (() => {
+const _pdfEditorModule42 = (() => {
 const { annotationBounds, translateAnnotation } = _pdfEditorModule17;
 
 const alignmentTolerance = 1e-7;
@@ -7748,12 +7824,12 @@ return { annotationGroupBounds, translateAnnotationGroup, arrangeAnnotations };
 })();
 
 // src/js/annotation-gestures.mjs
-const _pdfEditorModule42 = (() => {
+const _pdfEditorModule43 = (() => {
 const { clientToPdfPoint, pdfViewportScale } = _pdfEditorModule19;
-const { annotationDragCursor, annotationsInSelectionBox, findAnnotationHandle, fitAnnotationToPage, hitTestAnnotation, pointInBounds, transformAnnotationDrag } = _pdfEditorModule40;
+const { annotationDragCursor, annotationsInSelectionBox, findAnnotationHandle, fitAnnotationToPage, hitTestAnnotation, pointInBounds, transformAnnotationDrag } = _pdfEditorModule41;
 const { makeAnnotationName } = _pdfEditorModule20;
 const { annotationBounds, isTextAnnotation, renderTextAnnotationImage } = _pdfEditorModule17;
-const { annotationGroupBounds, translateAnnotationGroup } = _pdfEditorModule41;
+const { annotationGroupBounds, translateAnnotationGroup } = _pdfEditorModule42;
 const { annotationSelectionLock } = _pdfEditorModule13;
 
 function createAnnotationGestures({
@@ -8225,9 +8301,9 @@ return { createAnnotationGestures };
 })();
 
 // src/js/annotation-clipboard.mjs
-const _pdfEditorModule43 = (() => {
+const _pdfEditorModule44 = (() => {
 const { translateAnnotation } = _pdfEditorModule17;
-const { annotationGroupBounds } = _pdfEditorModule41;
+const { annotationGroupBounds } = _pdfEditorModule42;
 const { makeAnnotationName } = _pdfEditorModule20;
 const { pdfViewportScale } = _pdfEditorModule19;
 
@@ -8259,7 +8335,7 @@ return { createAnnotationCopies };
 })();
 
 // src/js/text-highlight.mjs
-const _pdfEditorModule44 = (() => {
+const _pdfEditorModule45 = (() => {
 const { clientToPdfPoint } = _pdfEditorModule19;
 
 // PDF.jsが配置した透明な文字層の選択範囲を、PDF座標の四辺形に変換する。
@@ -8311,18 +8387,18 @@ return { selectedPageText, selectedHighlightQuads };
 })();
 
 // src/js/annotation-tools.mjs
-const _pdfEditorModule45 = (() => {
-const { createAnnotationGestures } = _pdfEditorModule42;
+const _pdfEditorModule46 = (() => {
+const { createAnnotationGestures } = _pdfEditorModule43;
 const { drawingStyleRanges, loadDrawingStyles, normalizeDrawingStyle, saveDrawingStyles, styleInputProperties, toolStyleFields } = _pdfEditorModule18;
-const { createAnnotationCopies } = _pdfEditorModule43;
+const { createAnnotationCopies } = _pdfEditorModule44;
 const { annotationSelectionLock, setAnnotationsLocked } = _pdfEditorModule13;
 const { drawAnnotationsOnCanvas, isTextAnnotation } = _pdfEditorModule17;
-const { selectedHighlightQuads, selectedPageText } = _pdfEditorModule44;
+const { selectedHighlightQuads, selectedPageText } = _pdfEditorModule45;
 const { makeAnnotationName } = _pdfEditorModule20;
 const { changeDocumentAnnotations } = _pdfEditorModule31;
-const { arrangeAnnotations } = _pdfEditorModule41;
+const { arrangeAnnotations } = _pdfEditorModule42;
 const { loadStampImage, placeImageStamp } = _pdfEditorModule15;
-const { fitAnnotationToPage } = _pdfEditorModule40;
+const { fitAnnotationToPage } = _pdfEditorModule41;
 
 function createAnnotationTools({
   activePreviewPage,
@@ -8845,7 +8921,7 @@ return { createAnnotationTools };
 })();
 
 // src/js/editor-shortcuts.mjs
-const _pdfEditorModule46 = (() => {
+const _pdfEditorModule47 = (() => {
 // キーの解釈だけを担当する。文書の変更・preventDefault・フォーカス移動は呼び出し元で行う。
 function resolveEditorShortcut(event, state) {
   if (event.defaultPrevented || event.isComposing || state.dialogOpen) return null;
@@ -8887,9 +8963,9 @@ return { resolveEditorShortcut };
 })();
 
 // src/js/editor-input.mjs
-const _pdfEditorModule47 = (() => {
+const _pdfEditorModule48 = (() => {
 const { saveViewPreferences } = _pdfEditorModule2;
-const { resolveEditorShortcut } = _pdfEditorModule46;
+const { resolveEditorShortcut } = _pdfEditorModule47;
 const { adjacentPreviewIndex } = _pdfEditorModule25;
 
 function createEditorInput({
@@ -9038,9 +9114,9 @@ const { createDownloadPanel, isSelectionOnly } = _pdfEditorModule29;
 const { createEditorFiles } = _pdfEditorModule30;
 const { createPageActions } = _pdfEditorModule32;
 const { createPageList } = _pdfEditorModule34;
-const { createPreviewController } = _pdfEditorModule39;
-const { createAnnotationTools } = _pdfEditorModule45;
-const { createEditorInput } = _pdfEditorModule47;
+const { createPreviewController } = _pdfEditorModule40;
+const { createAnnotationTools } = _pdfEditorModule46;
+const { createEditorInput } = _pdfEditorModule48;
 
 const ui = Object.fromEntries(
   Array.from(document.querySelectorAll("[id]"), node => [node.id, node])

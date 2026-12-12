@@ -52,9 +52,26 @@ export function createPreviewDetail(stage, canRefine) {
     pages = [];
   }
 
+  function detach() {
+    for (const page of pages) {
+      if (!page.displayed) continue;
+      page.displayed.canvas.remove();
+      page.entry.detail = page.displayed;
+      page.displayed = null;
+    }
+    clear();
+  }
+
   function setPages(layers) {
     clear();
-    pages = layers.map(layer => ({ ...layer, pending: null, displayed: null }));
+    pages = layers.map(layer => {
+      const displayed = layer.entry.detail ?? null;
+      if (displayed) {
+        layer.entry.detail = null;
+        layer.layer.append(displayed.canvas);
+      }
+      return { ...layer, pending: null, displayed };
+    });
   }
 
   async function refinePage(page, stageBounds, requestedRatio) {
@@ -117,5 +134,5 @@ export function createPreviewDetail(stage, canRefine) {
     timer = setTimeout(refine, settleDelayMs);
   }
 
-  return { clear, setPages, schedule };
+  return { clear, detach, setPages, schedule };
 }

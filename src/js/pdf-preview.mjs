@@ -32,7 +32,7 @@ export function renderPdfThumbnail(sourcePage, addedRotation, maxWidth, maxHeigh
   return renderPageCanvas(sourcePage, viewport, ratio);
 }
 
-export function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, maxHeight, zoom = 1, direction = "left") {
+export function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, maxHeight, zoom = 1, direction = "left", cached = null) {
   const rotations = sourcePages.map((page, index) => page && normalizeRotation(page.rotate + addedRotations[index]));
   const sizes = sourcePages.map((page, index) => page?.getViewport({ scale: 1, rotation: rotations[index] }) ?? null);
   const layout = fitPreviewPages(sizes, maxWidth, maxHeight, zoom, direction);
@@ -41,18 +41,23 @@ export function renderPdfPreviewPages(sourcePages, addedRotations, maxWidth, max
   try {
     for (const [index, page] of sourcePages.entries()) {
       if (!page) { entries.push(null); continue; }
+      const previous = cached?.[index];
+      if (previous && previous.sourcePage === page) {
+        entries.push(previous);
+        continue;
+      }
       const viewport = page.getViewport({ scale: layout.scale, rotation: rotations[index] });
       entries.push({ ...renderPageCanvas(page, viewport, ratio), ...layout.boxes[index], sourcePage: page, ratio });
     }
   } catch (error) {
     // 途中で描画開始に失敗しても、先に開始したページを残さない。
     for (const entry of entries.filter(Boolean)) {
-      entry.task.promise.catch(() => {});
-      entry.task.cancel();
+      entry.task?.promise.catch(() => {});
+      entry.task?.cancel();
     }
     throw error;
   }
-  const tasks = entries.filter(Boolean).map(entry => entry.task);
+  const tasks = entries.filter(Boolean).map(entry => entry.task).filter(Boolean);
   let cancelled = false;
   const cancel = () => {
     if (cancelled) return;

@@ -299,3 +299,41 @@ test("ページ別出力の進捗から中断し、文書を保持して再試�
   assert.match((await save(page)).name, /\.zip$/);
   assert.equal(files.length, 1);
 });
+
+test("拡大とパンを保ち、3ページ前の下地と同じ位置の精細画像を再利用する", async ({ page }) => {
+  await openApp(page);
+  const doc = await pdfLib.PDFDocument.create();
+  for (let i = 1; i <= 4; i++) doc.addPage([600, 800]).drawText(String(i));
+  await input(page).setInputFiles({ name: "pages.pdf", mimeType: "application/pdf", buffer: Buffer.from(await doc.save()) });
+  await expect(page.locator("#zoom-in")).toBeEnabled();
+  await page.evaluate(() => {
+    for (let i = 0; i < 12; i++) document.querySelector("#zoom-in").click();
+  });
+  const stage = page.locator("#preview-stage");
+  const detail = page.locator("#preview-base .preview-detail");
+  await expect(detail).toBeVisible();
+  await stage.evaluate(el => {
+    window.initialDetail = el.querySelector(".preview-detail");
+    el.scrollBy(360, 290);
+  });
+  await page.waitForFunction(() => !window.initialDetail.isConnected);
+  const position = () => page.locator("#preview-surface").evaluate(el => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    return [left, top, width, height].map(Math.round);
+  });
+  const initial = await position();
+  await page.evaluate(() => { window.originalLayers = [...document.querySelectorAll("#preview-base canvas")]; });
+  for (let i = 2; i <= 4; i++) {
+    await page.locator("#preview-next").click();
+    await expect(page.locator("#preview-active-page")).toHaveAttribute("aria-label", new RegExp("^" + i + "ページ"));
+    await expect(detail).toBeVisible();
+    assert.deepEqual(await position(), initial);
+  }
+  await stage.evaluate(el => el.scrollBy(32, 24));
+  const moved = await position();
+  await page.locator(".page-pick").first().click();
+  await expect(page.locator("#preview-active-page")).toHaveAttribute("aria-label", /^1ページ/);
+  assert.deepEqual(await position(), moved);
+  assert.equal(await page.evaluate(() => window.originalLayers.length === 2 &&
+    window.originalLayers.every(c => c.parentNode === document.querySelector("#preview-base"))), true);
+});

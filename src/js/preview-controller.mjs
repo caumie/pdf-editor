@@ -1,5 +1,6 @@
 import { adjacentPreviewIndex, previewPageIndexes } from "./preview-layout.mjs";
-import { renderPdfPreviewPages } from "./pdf-preview.mjs";
+import { createPreviewCache } from "./preview-cache.mjs";
+import { renderPdfPreviewPages, previewPixelRatio } from "./pdf-preview.mjs";
 import { mountPreviewPages } from "./preview-view.mjs";
 import { clientToPdfPoint } from "./page-coordinates.mjs";
 import { clampPreviewZoom, previewZoomLimits, saveViewPreferences } from "./view-sizes.mjs";
@@ -37,6 +38,7 @@ export function createPreviewController({
   workspace,
   workspaceAvailable,
 }) {
+  const previewCache = createPreviewCache();
   const previewDetail = createPreviewDetail(previewStage, () =>
     preview.bitmap?.rasterZoom === preview.requestedZoom && preview.bitmap.displayZoom === preview.requestedZoom);
   const previewAnnotationVersions = new WeakMap();
@@ -84,6 +86,7 @@ export function createPreviewController({
 
   function replacePreviewRender(key) {
     if (key === null) {
+      previewCache.clear();
       previewDetail.clear();
       preview.pendingPagePosition = null;
     }
@@ -117,7 +120,7 @@ export function createPreviewController({
         : previewAnnotationVersions.get(model.annotations);
       return [model.id, model.addedRotation, annotationVersion].join(":");
     });
-    const key = page ? [page.id, ...revisions, previewDisplay.mode, previewDisplay.cover, previewDisplay.direction, width, height, zoom].join("/") : "empty";
+    const key = page ? [page.id, ...revisions, previewDisplay.mode, previewDisplay.cover, previewDisplay.direction, width, height, zoom, previewPixelRatio()].join("/") : "empty";
     if (preview.renderKey === key) {
       if (preview.centerOnRender) { centerPreview(); preview.centerOnRender = false; }
       drawPreviewAnnotations(); return;
@@ -127,7 +130,7 @@ export function createPreviewController({
       // 描画中にさらにページを送っても、最後に表示していた位置を引き継ぐ。
       if (!page || preview.centerOnRender) preview.pendingPagePosition = null;
       else if (preview.bitmap) preview.pendingPagePosition = capturePagePosition();
-      previewDetail.clear();
+      previewDetail.detach();
       interaction.previewTouches?.reset();
       preview.bitmap = null;
       preview.stampTargets = [];
@@ -138,7 +141,7 @@ export function createPreviewController({
       ui["preview-sheet"].hidden = true;
       showPreviewMessage(page ? "ページを描画中…" : "ページを選ぶと表示されます。");
     }
-    if (!page) return;
+    if (!page) { previewCache.clear(); return; }
     preview.rendering = true;
     try {
       // ページ移動や倍率変更が待機中に起きる。新しい表示を古い非同期結果で上書きしない。
@@ -146,8 +149,9 @@ export function createPreviewController({
       if (version !== preview.renderVersion) return;
       await Promise.all(models.filter(Boolean).map(model => workspace.sourcePdfs.get(model.sourcePdfId).externalRenderer?.prepare(model.annotations, Math.max(3, zoom * 2))));
       if (version !== preview.renderVersion) return;
+      const cached = previewCache.lookup(page.id, key);
       const rendered = renderPdfPreviewPages(sourcePages, models.map(model => model?.addedRotation ?? 0),
-        width, height, zoom, previewDisplay.direction);
+        width, height, zoom, previewDisplay.direction, cached);
       preview.renderTask = rendered.task;
       await rendered.task.promise;
       if (version !== preview.renderVersion) return;
@@ -175,6 +179,7 @@ export function createPreviewController({
           goToPreview(documentHistory.pages.findIndex(page => page.id === model.id));
         });
       preview.stampTargets = pageLayers;
+      previewCache.activate(page.id, key, rendered.entries, documentHistory.pages);
       previewDetail.setPages(pageLayers);
       ui["preview-sheet"].hidden = false; ui["preview-message"].hidden = true;
       layoutPreviewPage(zoom, anchor, pagePosition);
